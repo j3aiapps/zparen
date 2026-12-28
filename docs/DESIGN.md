@@ -432,6 +432,37 @@ Progress itself is always read from git.
   A Rust test creates a course project and checks the git flow end to end:
   start, pass, finish and progress.
 
+## The Scheme course
+
+A second course teaches Scheme on Chez Scheme. It follows R. Kent Dybvig's
+*The Scheme Programming Language*, 4th edition, for the Beginner,
+Intermediate and Advanced levels, and chapter 4 of *SICP* for the Master
+level. The Master lessons are one project, Evaluator, that a learner can
+start on its own.
+
+- **Choosing it.** In the New Project dialog, the Course template with the
+  Chez Scheme language makes `learn-scheme`. The marker `.zparen-course`
+  holds `"course": "scheme"`. A marker without it is the Lisp course, so
+  older course projects keep working.
+- **Lessons** are Markdown files in `src/learn/scheme/`, in the same format.
+  A stub is a `define` that calls `not-written-yet`.
+- **Files.** Each lesson is a top-level program, `src/NN-name.ss`, with its
+  checks in `tests/NN-name.ss`. `tests/support.ss` holds the check
+  operators (`is`, `is-false`, `signals`) and the runner. `tests/run.ss`
+  lists the lessons reached, as the `.asd` does for the Lisp course.
+  `chez --script tests/run.ss` runs every test from a terminal.
+- **Check** evaluates the lesson's file in the REPL, then runs the
+  exercise's test in a new Chez with the `courseCheck` request. So, as with
+  the Lisp course's second run, only the project's files can pass a test.
+  Each test has a limit of 5 seconds and 1 GB, so an endless loop or a
+  runaway recursion fails the test and does not stop the runner.
+- **Names.** The lessons share one top level, so a name is defined once in
+  the whole course, and never shadows a Chez built-in.
+- **Test, Vitest plus Chez:** `lessons.chez.test.ts` runs every lesson as
+  the SBCL test does: stubs skip, wrong answers fail, solutions pass, code
+  to fix fails, and the Evaluator project passes alone. It also checks the
+  names.
+
 ## Out of scope for the first version
 
 - Lessons 16–24, the Advanced and Master levels.

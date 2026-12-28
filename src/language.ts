@@ -30,7 +30,7 @@ export type Language = {
 export const LANGUAGES: Record<LanguageId, Language> = {
   "common-lisp": { id: "common-lisp", name: "Common Lisp", extensions: ["lisp", "lsp", "cl", "asd", "ros"], fences: ["lisp", "common-lisp", "commonlisp", "cl"], syntax: COMMON_LISP, features: EVERY, runtime: "Lisp" },
   coalton: { id: "coalton", name: "Coalton", extensions: ["ct", "coal"], fences: ["coalton"], syntax: COMMON_LISP, features: EVERY, runtime: "Lisp" },
-  chez: { id: "chez", name: "Chez Scheme", extensions: ["ss", "sls", "scm", "sld"], fences: ["scheme", "chez"], syntax: SCHEME, features: new Set(["macrostep"]), runtime: "Chez" },
+  chez: { id: "chez", name: "Chez Scheme", extensions: ["ss", "sls", "scm", "sld"], fences: ["scheme", "chez"], syntax: SCHEME, features: new Set(["macrostep", "learn"]), runtime: "Chez" },
   racket: { id: "racket", name: "Racket", extensions: ["rkt"], fences: ["racket"], syntax: RACKET, features: new Set(["tests", "macrostep"]), runtime: "Racket" },
 };
 

@@ -17,9 +17,6 @@ const COMMON_LISP_ONLY = [
   "Toggle Inspector",
   "Show Traced Calls",
   "Start Profiling Every Thread",
-  "Toggle Learn Lisp",
-  "Continue Lisp Course",
-  "New Lisp Course Project…",
 ];
 
 describe("the command palette", () => {
@@ -32,6 +29,6 @@ describe("the command palette", () => {
     open("chez");
     const shown = labels();
     expect(shown.filter((l) => COMMON_LISP_ONLY.includes(l))).toEqual([]);
-    expect(shown).toEqual(expect.arrayContaining(["Restart Lisp", "Clear REPL", "Toggle Documentation", "Close Project"]));
+    expect(shown).toEqual(expect.arrayContaining(["Restart Lisp", "Clear REPL", "Toggle Documentation", "Close Project", "Toggle Learn Lisp", "New Lisp Course Project…"]));
   });
 });

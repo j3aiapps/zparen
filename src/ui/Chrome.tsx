@@ -306,6 +306,7 @@ export function NewProjectDialog({ onClose, course: startAsCourse = false }: { o
   // Chez and Racket projects have no Common Lisp dependency manager to choose.
   const scheme = language === "chez" || language === "racket";
   const valid = nameOk && parent && (scheme || deps !== "ocicl" || ocicl?.ready);
+  const courseName = language === "chez" ? "learn-scheme" : "learn-lisp";
 
   useEffect(() => {
     const recent = recentProjects()[0];
@@ -325,7 +326,7 @@ export function NewProjectDialog({ onClose, course: startAsCourse = false }: { o
           e.preventDefault();
           setCreating(true);
           try {
-            if (await (course ? createCourse(parent, name) : actions.newProject(parent, name, deps, language))) onClose();
+            if (await (course ? createCourse(parent, name, language === "chez" ? "scheme" : "lisp") : actions.newProject(parent, name, deps, language))) onClose();
           } catch (err) {
             setError(String(err instanceof Error ? err.message : err));
           } finally {
@@ -346,20 +347,31 @@ export function NewProjectDialog({ onClose, course: startAsCourse = false }: { o
               onClick={() => {
                 setCourse(c);
                 if (c) {
-                  setLanguage("lisp");
+                  const to = language === "chez" ? "chez" : "lisp";
+                  setLanguage(to);
                   setDeps("ocicl");
-                  if (!name) setName("learn-lisp");
-                } else if (name === "learn-lisp") setName("");
+                  if (!name) setName(to === "chez" ? "learn-scheme" : "learn-lisp");
+                } else if (name === courseName) setName("");
               }}
             >
-              {c ? "Lisp course" : "Empty"}
+              {c ? "Course" : "Empty"}
             </button>
           ))}
         </div>
         {course && (
           <div className="dialog-hint">
-            A course in Common Lisp after <i>ANSI Common Lisp</i> and <i>On Lisp</i>: a file of exercises per lesson, FiveAM tests, and a git branch per
-            lesson that records your progress. Each lesson's files arrive when you finish the one before it.
+            {language === "chez" ? (
+              <>
+                A course in Scheme after <i>The Scheme Programming Language</i> and chapter 4 of <i>SICP</i>, on Chez Scheme: a file of exercises per
+                lesson, tests that Chez runs, and a git branch per lesson that records your progress.
+              </>
+            ) : (
+              <>
+                A course in Common Lisp after <i>ANSI Common Lisp</i> and <i>On Lisp</i>: a file of exercises per lesson, FiveAM tests, and a git branch per
+                lesson that records your progress.
+              </>
+            )}{" "}
+            Each lesson's files arrive when you finish the one before it.
           </div>
         )}
         <label>Name</label>
@@ -383,17 +395,19 @@ export function NewProjectDialog({ onClose, course: startAsCourse = false }: { o
               role="radio"
               aria-checked={language === l}
               className={language === l ? "active" : ""}
-              disabled={course && l !== "lisp"}
+              disabled={course && l !== "lisp" && l !== "chez"}
               onClick={() => {
                 setLanguage(l);
                 if (l === "coalton") setDeps("ocicl");
+                if (course && name === courseName) setName(l === "chez" ? "learn-scheme" : "learn-lisp");
               }}
             >
               {LANGUAGE_NAME[l]}
             </button>
           ))}
         </div>
-        <div className="dialog-hint">{LANGUAGE_HINT[language]}</div>
+        {/* A course says what it is above; the language hints describe the Empty template. */}
+        {!course && <div className="dialog-hint">{LANGUAGE_HINT[language]}</div>}
         {!scheme && (
           <>
             <label>Dependencies</label>
@@ -419,7 +433,9 @@ export function NewProjectDialog({ onClose, course: startAsCourse = false }: { o
         )}
         <div style={{ color: "var(--text-dim)", fontSize: 12, marginTop: 10 }}>
           {course
-            ? "Creates an ASDF system with lesson 1, its tests, and a git repository on main."
+            ? language === "chez"
+              ? "Creates lesson 1 and its tests as Chez Scheme files, and a git repository on main."
+              : "Creates an ASDF system with lesson 1, its tests, and a git repository on main."
             : language === "chez"
               ? "Creates main.ss and the library it imports, beside it in the project folder."
               : language === "racket"
@@ -496,7 +512,7 @@ export function Welcome({ onNew }: { onNew: () => void }) {
   const recent = recentProjects();
   const [sbcl, setSbcl] = useState<"found" | "missing" | "unknown">("unknown");
   const learnOnWelcome = useSettings((s) => s.learnOnWelcome);
-  const [course, setCourse] = useState<{ root: string; done: boolean } | null | undefined>(undefined);
+  const [course, setCourse] = useState<Awaited<ReturnType<typeof findCourse>> | undefined>(undefined);
   useEffect(() => void findCourse().then(setCourse), []);
   const check = () =>
     actions.request({ type: "lispOptions" }).then(
@@ -534,14 +550,19 @@ export function Welcome({ onNew }: { onNew: () => void }) {
         </div>
         {!learnOnWelcome || course === undefined || course?.done ? null : course ? (
           <div className="welcome-learn">
-            <p>Your Lisp course is in {course.root.split("/").pop()}. Continue from where you stopped.</p>
+            <p>
+              Your {course.kind === "scheme" ? "Scheme" : "Lisp"} course is in {course.root.split("/").pop()}. Continue from where you stopped.
+            </p>
             <button className="btn" onClick={() => void openCourse(course.root)} title={course.root}>
-              Continue Learning Lisp
+              Continue Learning {course.kind === "scheme" ? "Scheme" : "Lisp"}
             </button>
           </div>
         ) : (
           <div className="welcome-learn">
-            <p>New to Lisp? A course project teaches Common Lisp from your first form to writing macros, with tests for each exercise.</p>
+            <p>
+              New to Lisp? A course project teaches Common Lisp, or Scheme on Chez Scheme, from your first form to writing macros, with tests for each
+              exercise.
+            </p>
             <button className="btn" onClick={() => set({ newProject: "course" })}>
               Learn Lisp…
             </button>

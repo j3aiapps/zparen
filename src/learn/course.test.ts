@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { asdFile, definedName, lambdaVariables, lessonBranch, lessonPackage, LESSONS, parseLesson, passMessage, progress, sourceFile, startingFiles, startsProject, stubWithArguments, testFile, testId } from "./course";
+import { asdFile, definedName, definedSchemeName, lambdaVariables, lessonBranch, lessonPackage, lessonSource, lessonTests, LESSONS, parseLesson, passMessage, progress, SCHEME_LESSONS, sourceFile, startingFiles, startsProject, stubWithArguments, testFile, testId } from "./course";
+import * as scheme from "./scheme";
 import type { CourseState } from "../protocol/CourseState";
 import { waitingLesson } from "./learn";
 
@@ -203,5 +204,61 @@ describe("progress", () => {
     expect(progress(state(branch), files([one, first])).current, "back on main, the lesson started").toBe(first);
     expect(progress(state({ ...branch, finished: [String(first.number)] }), files([one, first, second])).current, "then the one that arrived after it").toBe(second);
     expect(progress(state({}), files([one, first])).current, "with nothing started, the first").toBe(one);
+  });
+});
+
+describe("the Scheme course", () => {
+  const SCHEME = LESSON.replace("(defun double (x)\n  (not-written-yet 'double))", "(define (double x)\n  (not-written-yet 'double))")
+    .replace("(defun double (x) (* 2 x))", "(define (double x) (* 2 x))")
+    .replace("(is (equal 4 (double 2)))", "(is (equal? 4 (double 2)))");
+
+  it("parses lessons whose exercises define with define", () => {
+    const l = parseLesson("04-sample", SCHEME, "scheme");
+    expect(l).toMatchObject({ course: "scheme", number: 4 });
+    expect(l.exercises[0]).toMatchObject({ name: "double", key: "04/1" });
+    expect(lessonSource(l)).toBe("src/04-sample.ss");
+    expect(lessonTests(l)).toBe("tests/04-sample.ss");
+  });
+
+  it("names exercises by what they define", () => {
+    expect(definedSchemeName("(define (count-leaves tree) 0)")).toBe("count-leaves");
+    expect(definedSchemeName("(define make-ticker\n  (lambda () 0))")).toBe("make-ticker");
+    expect(definedSchemeName("(define-syntax swap! (syntax-rules () [(_ . a) 0]))")).toBe("swap!");
+  });
+
+  it("writes each lesson's tests as deftests, and run.ss lists the lessons reached", () => {
+    const l = parseLesson("04-sample", SCHEME, "scheme");
+    expect(scheme.testFile(l)).toContain("(deftest double\n  (is (equal? 4 (double 2))))");
+    expect(scheme.sourceFile(l)).toContain(";;; Exercise 4.1: Double it\n;;; Define (double x).\n(define (double x)");
+    expect(scheme.runFile([SCHEME_LESSONS[0], l])).toContain(`'("${SCHEME_LESSONS[0].id}"\n   "04-sample")`);
+  });
+
+  it("starts a project with lesson 1 and a marker that names the course", () => {
+    const files = new Map(scheme.startingFiles("learn-scheme").map((f) => [f.path, f.content]));
+    expect(JSON.parse(files.get(".zparen-course")!)).toEqual({ version: 1, package: "learn-scheme", course: "scheme" });
+    expect([...files.keys()]).toEqual(expect.arrayContaining(["src/not-written.ss", "tests/support.ss", "tests/run.ss", lessonSource(SCHEME_LESSONS[0])]));
+    expect([...files.keys()].some((p) => p.endsWith(".lisp") || p.endsWith(".asd"))).toBe(false);
+  });
+
+  it("reads what tests/run.ss --zparen prints", () => {
+    const { results, problems } = scheme.parseRun(
+      [
+        "noise",
+        'ZPAREN-LOAD ("src/02-a.ss" "Exception: variable x is not bound")',
+        'ZPAREN-RESULT (flip-list failed "(flip-list \'(1 2)) gave (1 2), not (2 1).\\nsecond \\"line\\"")',
+        'ZPAREN-RESULT (wrap passed "")',
+        'ZPAREN-RESULT (tree-sum skipped "tree-sum is not written yet.")',
+      ].join("\n"),
+    );
+    expect(results.get("flip-list")).toEqual({ status: "failed", message: "(flip-list '(1 2)) gave (1 2), not (2 1).\nsecond \"line\"" });
+    expect(results.get("wrap")?.status).toBe("passed");
+    expect(results.get("tree-sum")?.status).toBe("skipped");
+    expect(problems).toEqual([{ file: "src/02-a.ss", message: "Exception: variable x is not bound" }]);
+  });
+
+  it("keeps the Lisp course's progress apart from the Scheme course's", () => {
+    const p = progress(state({ finished: ["01"] }), [lessonSource(SCHEME_LESSONS[0]).slice(4)], SCHEME_LESSONS);
+    expect(p.reached.map((l) => l.id)).toEqual([SCHEME_LESSONS[0].id]);
+    expect(progress(state({}), [lessonSource(SCHEME_LESSONS[0]).slice(4)]).reached).toEqual([]);
   });
 });

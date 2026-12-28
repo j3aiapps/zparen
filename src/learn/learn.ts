@@ -13,6 +13,8 @@ import { get as getApp, set as setApp, useStore as useApp } from "../store";
 import {
   addMessage,
   asdFile,
+  type CourseId,
+  courseLessons,
   finishMessage,
   type Exercise,
   type Lesson,
@@ -21,7 +23,6 @@ import {
   lessonPackage,
   lessonSource,
   lessonTests,
-  LESSONS,
   passMessage,
   progress,
   progressMessage,
@@ -30,12 +31,13 @@ import {
   testFile,
   testId,
 } from "./course";
+import * as scheme from "./scheme";
 
 export type CheckResult = { status: "passed" | "failed" | "skipped" | "error"; message: string };
 
 type LearnState = {
   /** The open project's course, null when it is not a course project, undefined until known. */
-  course: { root: string; pkg: string } | null | undefined;
+  course: { root: string; pkg: string; kind: CourseId } | null | undefined;
   git: CourseState | null;
   /** The lesson files in src/, by name. */
   sources: string[];
@@ -72,6 +74,14 @@ export const useLearn = create<LearnState>(() => ({
 const set = useLearn.setState;
 const get = useLearn.getState;
 
+/** The course the panel shows: the open course project's, else the one for the open project's language. */
+export const courseKind = (): CourseId => get().course?.kind ?? (getApp().status.project?.language === "chez" ? "scheme" : "lisp");
+
+/** The lessons of the course the panel shows. */
+export const lessons = () => courseLessons(courseKind());
+
+const isScheme = () => get().course?.kind === "scheme";
+
 const VIEW_KEY = "zparen.learn.lesson";
 
 function rememberView(lesson: string | null) {
@@ -98,7 +108,8 @@ export function showLesson(id: string | null) {
 
 export const toggleShown = (key: string) => set((s) => ({ shown: { ...s.shown, [key]: !s.shown[key] } }));
 
-export const currentProgress = () => progress(get().git ?? { branch: null, git: false, dirty: false, merging: false, conflicts: [], branches: [], finished: [], passed: [] }, get().sources);
+export const currentProgress = () =>
+  progress(get().git ?? { branch: null, git: false, dirty: false, merging: false, conflicts: [], branches: [], finished: [], passed: [] }, get().sources, lessons());
 
 const path = (rel: string) => `${get().course!.root}/${rel}`;
 
@@ -116,13 +127,16 @@ export async function refreshCourse() {
   const marker = await backend.request({ type: "readFile", path: `${project.root}/.zparen-course` }).catch(() => null);
   if (marker?.type !== "file") return set({ course: null, git: null, sources: [] });
   let pkg = project.name;
+  let kind: CourseId = "lisp";
   try {
-    pkg = JSON.parse(marker.content).package ?? pkg;
+    const fields = JSON.parse(marker.content);
+    pkg = fields.package ?? pkg;
+    if (fields.course === "scheme") kind = "scheme";
   } catch {
-    // An older or hand-made marker: the package is named after the project.
+    // An older or hand-made marker: the Lisp course, its package named after the project.
   }
   const changed = get().course?.root !== project.root;
-  set({ course: { root: project.root, pkg } });
+  set({ course: { root: project.root, pkg, kind } });
   if (changed) set({ lesson: savedView(project.root), results: {}, shown: {}, arrived: null, notice: null });
   const [reply, entries] = await Promise.all([git({ op: "state" }).catch(() => null), actions.listDir(`${project.root}/src`)]);
   set({ git: reply?.kind === "state" ? reply : null, sources: entries.filter((e) => !e.isDir).map((e) => e.name) });
@@ -150,6 +164,7 @@ const followDisk = () => actions.syncWithDisk(getApp().tabs.map((t) => t.path));
  * what changed; a file that does not compile is reported, not debugged.
  */
 async function loadCourse(): Promise<string | null> {
+  if (isScheme()) return loadSchemeCourse();
   const { pkg } = get().course!;
   // ASDF counts write dates in whole seconds, so a lesson file changed in the
   // second its fasl was written would load that fasl, with the old definitions.
@@ -160,6 +175,19 @@ async function loadCourse(): Promise<string | null> {
   // A project's first lesson brings a package, which the title bar lists.
   await actions.refreshPackages().catch(() => {});
   return r.value.trim() === ":OK" ? null : r.output.trim() || "The course did not load.";
+}
+
+/**
+ * Evaluates the Scheme course's files in the REPL, in order: the stub support,
+ * then each lesson reached, so the learner can call what the files define.
+ */
+async function loadSchemeCourse(): Promise<string | null> {
+  const files = ["src/not-written.ss", ...currentProgress().reached.map(lessonSource)];
+  for (const rel of files) {
+    const r = await actions.lisp({ op: "compileFile", path: path(rel), load: true });
+    if (r.kind !== "compiled" || !r.success) return `${rel} did not load.`;
+  }
+  return null;
 }
 
 /**
@@ -182,7 +210,7 @@ async function leaveBranch(to: string): Promise<boolean> {
   }
   const fresh = await git({ op: "state" });
   if (fresh.kind === "state" && fresh.dirty && (fresh.branch === "main" || fresh.branch?.startsWith("lesson/"))) {
-    const lesson = LESSONS.find((l) => fresh.branch === lessonBranch(l));
+    const lesson = lessons().find((l) => fresh.branch === lessonBranch(l));
     await git({ op: "commit", message: lesson ? progressMessage(lesson) : "Work in progress", paths: [], allowEmpty: false });
   }
   return true;
@@ -200,7 +228,8 @@ export function startLesson(l: Lesson) {
  */
 function loadedPackage(l: Lesson | null): string | null {
   const course = get().course;
-  if (!course) return null;
+  // Scheme has no packages: the course is at the REPL's top level.
+  if (!course || course.kind === "scheme") return null;
   const have = new Set(getApp().packages.map((p) => p.toLowerCase()));
   const own = l ? lessonPackage(course.pkg, l) : course.pkg;
   return have.has(own) ? own : have.has(course.pkg) ? course.pkg : null;
@@ -221,7 +250,7 @@ export function followLesson(l: Lesson) {
   const go = async () => {
     const course = get().course;
     if (!course || getApp().status.project?.root !== root) return;
-    if (loadedPackage(l) !== lessonPackage(course.pkg, l)) await loadCourse().catch(() => null);
+    if (course.kind === "scheme" || loadedPackage(l) !== lessonPackage(course.pkg, l)) await loadCourse().catch(() => null);
     await useLessonPackage(l);
   };
   if (getApp().status.session.state === "ready") return void go();
@@ -334,6 +363,7 @@ async function fromFilesAlone(l: Lesson, e: Exercise, pkg: string, inPackage: st
 /** Saves the lesson's file, loads it, runs the exercise's test, and commits a pass that the files alone also give. */
 export async function check(l: Lesson, e: Exercise) {
   if (get().checking || get().busy) return;
+  if (isScheme()) return checkScheme(l, e);
   const { pkg } = get().course!;
   set({ checking: e.key, notice: null });
   const result = (r: CheckResult) => set((s) => ({ results: { ...s.results, [e.key]: r } }));
@@ -371,6 +401,38 @@ export async function check(l: Lesson, e: Exercise) {
   }
 }
 
+/**
+ * Saves the lesson's file and evaluates it in the REPL, then runs the
+ * exercise's test in a new Chez with only the project's files, and commits a pass.
+ */
+async function checkScheme(l: Lesson, e: Exercise) {
+  set({ checking: e.key, notice: null });
+  const result = (r: CheckResult) => set((s) => ({ results: { ...s.results, [e.key]: r } }));
+  try {
+    const file = path(lessonSource(l));
+    // Its notes show in Problems, at the line they are about.
+    if (!(await actions.compileFile(file))) return result({ status: "error", message: "Your file did not load.\nProblems shows where." });
+    const r = await actions.request({ type: "courseCheck", args: [e.name] });
+    if (r.type !== "courseCheck") return result({ status: "error", message: "The test did not run." });
+    const { results, problems } = scheme.parseRun(r.output);
+    const node = results.get(e.name);
+    const loadErrors = problems.map((p) => `${p.file} did not load: ${p.message}`).join("\n\n");
+    if (!node) return result({ status: "error", message: loadErrors || r.output.trim() || `No test named ${e.name} ran.` });
+    if (node.status === "passed") {
+      // A pass is recorded once, even when an earlier pass already committed this code.
+      await git({ op: "commit", message: passMessage(e), paths: [lessonSource(l)], allowEmpty: !currentProgress().passed.has(e.key) });
+      return result({ status: "passed", message: "" });
+    }
+    const message = node.message || (node.status === "skipped" ? `${e.name} is not written yet.` : "A check failed.");
+    result({ status: node.status, message: [message, loadErrors].filter(Boolean).join("\n\n") });
+  } catch (err) {
+    result({ status: "error", message: String(err instanceof Error ? err.message : err) });
+  } finally {
+    set({ checking: null });
+    await refreshCourse();
+  }
+}
+
 /** Merges the lesson into main, then adds the next lesson's files there. */
 export function finishLesson(l: Lesson) {
   return busy(`Finishing lesson ${l.number}…`, async () => {
@@ -381,7 +443,7 @@ export function finishLesson(l: Lesson) {
     } finally {
       await followDisk();
     }
-    const next = LESSONS[LESSONS.indexOf(l) + 1];
+    const next = lessons()[lessons().indexOf(l) + 1];
     if (next) await addLesson(next);
     const failed = await loadCourse();
     if (failed) set({ notice: { tone: "error", text: `The course did not load: ${failed}` } });
@@ -392,13 +454,20 @@ export function finishLesson(l: Lesson) {
 async function addLesson(next: Lesson) {
   const { pkg } = get().course!;
   const files = (await actions.listDir(path("src"))).map((e) => e.name);
-  if (files.includes(`${next.id}.lisp`)) return;
-  const reached = LESSONS.filter((x) => files.includes(`${x.id}.lisp`) || x === next);
-  const writes: [string, string][] = [
-    [lessonSource(next), sourceFile(pkg, next)],
-    [lessonTests(next), testFile(pkg, next)],
-    [`${pkg}.asd`, asdFile(pkg, reached)],
-  ];
+  const fileName = (x: Lesson) => lessonSource(x).slice("src/".length);
+  if (files.includes(fileName(next))) return;
+  const reached = lessons().filter((x) => files.includes(fileName(x)) || x === next);
+  const writes: [string, string][] = isScheme()
+    ? [
+        [lessonSource(next), scheme.sourceFile(next)],
+        [lessonTests(next), scheme.testFile(next)],
+        ["tests/run.ss", scheme.runFile(reached)],
+      ]
+    : [
+        [lessonSource(next), sourceFile(pkg, next)],
+        [lessonTests(next), testFile(pkg, next)],
+        [`${pkg}.asd`, asdFile(pkg, reached)],
+      ];
   for (const [rel, content] of writes) await actions.request({ type: "writeFile", path: path(rel), content });
   await git({ op: "commit", message: addMessage(next), paths: writes.map(([rel]) => rel), allowEmpty: false });
   await followDisk();
@@ -408,7 +477,7 @@ async function addLesson(next: Lesson) {
 /** The lesson a newer ZParen brought, for a learner who finished every lesson the project has. */
 export function waitingLesson(p: ReturnType<typeof currentProgress>): Lesson | null {
   if (p.current || !p.reached.length || !p.reached.every((l) => p.finished.has(l.id))) return null;
-  return LESSONS.find((l) => !p.reached.includes(l)) ?? null;
+  return lessons().find((l) => !p.reached.includes(l)) ?? null;
 }
 
 /** Adds the lesson an update brought, on main, and opens it. */
@@ -446,8 +515,9 @@ export async function showHistory() {
  */
 export async function runExample(code: string) {
   const course = get().course;
-  if (course) {
-    const shown = LESSONS.find((l) => l.id === get().lesson) ?? null;
+  // A Scheme lesson's examples need nothing from the course's files.
+  if (course && course.kind !== "scheme") {
+    const shown = lessons().find((l) => l.id === get().lesson) ?? null;
     if (loadedPackage(shown) !== (shown ? lessonPackage(course.pkg, shown) : course.pkg)) await loadCourse();
     await useLessonPackage(shown);
   }
@@ -459,7 +529,8 @@ export async function goToCode(l: Lesson, e: Exercise) {
   const file = path(lessonSource(l));
   if (!(await actions.navigate(file))) return;
   const text = getApp().tabs.find((t) => t.path === file)?.text ?? "";
-  const at = text.search(new RegExp(`\\(def(?:un|macro|generic)\\s+${e.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s)]`, "i"));
+  const name = e.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const at = text.search(l.course === "scheme" ? new RegExp(`\\(define(?:-syntax)?\\s+\\(?\\s*${name}[\\s)]`) : new RegExp(`\\(def(?:un|macro|generic)\\s+${name}[\\s)]`, "i"));
   if (at >= 0) await actions.navigate(file, at);
 }
 
@@ -470,10 +541,10 @@ export async function askForHint(l: Lesson, e: Exercise) {
   const file = path(lessonSource(l));
   const last = get().results[e.key];
   const text = [
-    `I'm working through ZParen's Lisp course, lesson ${l.number} (${l.title}), exercise ${e.label}: "${e.title}".`,
+    `I'm working through ZParen's ${l.course === "scheme" ? "Scheme course (Chez Scheme)" : "Lisp course"}, lesson ${l.number} (${l.title}), exercise ${e.label}: "${e.title}".`,
     `The task: ${e.prompt}`,
     last && last.status !== "passed" ? `The last check said:\n${last.message}` : "",
-    `My answer is the definition of ${e.name} in ${lessonSource(l)}, and its FiveAM test is in ${lessonTests(l)}.`,
+    `My answer is the definition of ${e.name} in ${lessonSource(l)}, and its ${l.course === "scheme" ? "checks are" : "FiveAM test is"} in ${lessonTests(l)}.`,
     "Please give me a hint, not the answer. Read my code and the test with your tools, and point me at what to think about next.",
   ]
     .filter(Boolean)
@@ -481,7 +552,8 @@ export async function askForHint(l: Lesson, e: Exercise) {
   set({ askedFrom: l.id });
   setApp({ right: "assistant" });
   await actions.saveAll();
-  await actions.askAssistant(text, { file, package: (loadedPackage(l) ?? lessonPackage(pkg, l)).toUpperCase(), form: null });
+  const pkgName = l.course === "scheme" ? "COMMON-LISP-USER" : (loadedPackage(l) ?? lessonPackage(pkg, l)).toUpperCase();
+  await actions.askAssistant(text, { file, package: pkgName, form: null });
 }
 
 /** Leaves the assistant for the lesson it was asked about. */
@@ -493,12 +565,20 @@ export function backToLesson() {
 }
 
 /** The most recent project that is a course, and whether it has finished every lesson in the course; null when there is none. */
-export async function findCourse(): Promise<{ root: string; done: boolean } | null> {
+export async function findCourse(): Promise<{ root: string; done: boolean; kind: CourseId } | null> {
   for (const root of recentProjects()) {
     const r = await backend.request({ type: "courseState", root }).catch(() => null);
     if (r?.type !== "courseGit" || r.reply.kind !== "state") continue;
-    const p = progress(r.reply, []);
-    return { root, done: LESSONS.every((l) => lessonDone(p, l)) };
+    const marker = await backend.request({ type: "readFile", path: `${root}/.zparen-course` }).catch(() => null);
+    let kind: CourseId = "lisp";
+    try {
+      if (marker?.type === "file" && JSON.parse(marker.content).course === "scheme") kind = "scheme";
+    } catch {
+      // A hand-made marker is the Lisp course's.
+    }
+    const all = courseLessons(kind);
+    const p = progress(r.reply, [], all);
+    return { root, done: all.every((l) => lessonDone(p, l)), kind };
   }
   return null;
 }
@@ -519,11 +599,12 @@ export async function openCourse(root: string) {
 }
 
 /** Makes a course project, opens it, and shows the course. */
-export async function createCourse(parent: string, name: string): Promise<boolean> {
+export async function createCourse(parent: string, name: string, kind: CourseId = "lisp"): Promise<boolean> {
   if (!(await actions.leaveProject())) return false;
-  const r = await actions.request({ type: "newCourse", parent, name, files: startingFiles(name) });
+  const files = kind === "scheme" ? scheme.startingFiles(name) : startingFiles(name);
+  const r = await actions.request({ type: "newCourse", parent, name, files, scheme: kind === "scheme" });
   if (r.type !== "project") return false;
-  await actions.adoptNewProject(r.project.root, lessonSource(LESSONS[0]));
+  await actions.adoptNewProject(r.project.root, lessonSource(courseLessons(kind)[0]));
   setApp({ right: "learn" });
   await refreshCourse();
   showLesson(null);

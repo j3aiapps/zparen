@@ -419,7 +419,8 @@ function HeadButtons({ dbg, summary }: { dbg: Dbg; summary: Summary | null }) {
 }
 
 function Help({ onClose }: { onClose: () => void }) {
-  const course = useLearn((s) => s.course);
+  // The lesson on restarts is the Lisp course's.
+  const course = useLearn((s) => (s.course?.kind === "lisp" ? s.course : null));
   return (
     <div className="dbg-help" role="dialog" aria-label="How the debugger works" data-testid="debugger-help">
       <p>

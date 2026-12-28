@@ -167,13 +167,14 @@ pub fn is_course(root: &Path) -> bool {
     root.join(MARKER).is_file()
 }
 
-/// Makes a course project: the interface's FILES, FiveAM pinned with ocicl, and a
-/// git repository whose first commit on `main` holds them all.
-pub fn create(parent: &Path, name: &str, files: &[CourseFile]) -> Result<PathBuf, String> {
+/// Makes a course project: the interface's FILES, and a git repository whose
+/// first commit on `main` holds them all. The Lisp course also pins FiveAM with
+/// ocicl. The Scheme course needs only Chez, which runs its tests.
+pub fn create(parent: &Path, name: &str, files: &[CourseFile], scheme: bool) -> Result<PathBuf, String> {
     if !project::valid_name(name) {
         return Err("project names use lowercase letters, digits and dashes".into());
     }
-    if project::ocicl_runtime().is_none() {
+    if !scheme && project::ocicl_runtime().is_none() {
         return Err(project::OCICL_MISSING.into());
     }
     let root = parent.join(name);
@@ -189,6 +190,15 @@ pub fn create(parent: &Path, name: &str, files: &[CourseFile]) -> Result<PathBuf
     };
     for f in files {
         write(&f.path, &f.content)?;
+    }
+    if scheme {
+        if !root.join(MARKER).exists() {
+            write(MARKER, "{\"version\": 1, \"course\": \"scheme\"}\n")?;
+        }
+        git(&root, &["init", "--quiet", "--initial-branch=main"])?;
+        git(&root, &["add", "-A"])?;
+        commit_staged(&root, "Start the Scheme course, with lesson 1")?;
+        return Ok(root);
     }
     for (rel, body) in [(MARKER, "{\"version\": 1}\n"), (".gitignore", "*.fasl\nocicl/\n"), ("ocicl.csv", "")] {
         if !root.join(rel).exists() {
@@ -210,6 +220,25 @@ pub fn create(parent: &Path, name: &str, files: &[CourseFile]) -> Result<PathBuf
     git(&root, &["add", "-A"])?;
     commit_staged(&root, "Start the Lisp course, with lesson 1")?;
     Ok(root)
+}
+
+/// How long a course check may take before its Chez is stopped.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Runs the Scheme course at ROOT's `tests/run.ss` in a new CHEZ, with ARGS
+/// after `--zparen`, and answers what it printed to its output and its errors.
+pub async fn check(chez: &Path, root: &Path, args: &[String]) -> Result<String, String> {
+    if !is_course(root) {
+        return Err("this project is not a course".into());
+    }
+    let mut cmd = tokio::process::Command::new(chez);
+    cmd.args(["--script", "tests/run.ss", "--zparen"]).args(args);
+    cmd.current_dir(root).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(CHECK_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| "The tests took over two minutes, so they were stopped.".to_string())?
+        .map_err(|e| format!("Chez Scheme did not run ({}): {e}", chez.display()))?;
+    Ok(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
 pub fn state(root: &Path) -> CourseState {
@@ -330,6 +359,33 @@ mod tests {
         assert!(!s.dirty && !s.merging);
         let CourseGitReply::Log { text } = run(&root, &CourseGitOp::Log).unwrap() else { panic!() };
         assert!(text.contains("Finish lesson 1") && text.contains("Pass 1.1"), "{text}");
+    }
+
+    #[test]
+    fn a_scheme_course_needs_no_ocicl_and_checks_in_a_new_chez() {
+        let parent = std::env::temp_dir().join(format!("zparen-course-scheme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let file = |path: &str, content: &str| CourseFile { path: path.into(), content: content.into() };
+        let files = [
+            file(MARKER, "{\"version\": 1, \"course\": \"scheme\"}\n"),
+            file("src/01-a.ss", "(define (twice x) (* 2 x))\n"),
+            file("tests/run.ss", "(display \"ZPAREN-RESULT \") (write (cons 'twice (command-line-arguments))) (newline)\n"),
+        ];
+        let root = create(&parent, "learn-scheme", &files, true).unwrap();
+        assert!(!root.join("ocicl.csv").exists(), "the Scheme course pins nothing");
+        assert_eq!(state(&root).branch.as_deref(), Some("main"));
+        assert!(!state(&root).dirty, "the first commit holds every file");
+
+        let chez = crate::session::find_chez();
+        if !chez.is_file() {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let out = runtime.block_on(check(&chez, &root, &["twice".into()])).unwrap();
+        assert!(out.contains("ZPAREN-RESULT (twice \"--zparen\" \"twice\")"), "{out}");
+        std::fs::remove_file(root.join(MARKER)).unwrap();
+        assert!(runtime.block_on(check(&chez, &root, &[])).is_err(), "checks run only in a course");
     }
 
     #[test]
