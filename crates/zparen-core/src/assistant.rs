@@ -14,7 +14,12 @@ use tokio::task::JoinHandle;
 use ts_rs::TS;
 
 /// The models offered for each provider, the default first. Any other name can be typed in.
-const CLAUDE_MODELS: [&str; 4] = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5"];
+/// For the Claude API, the newest model of each line that the Models API lists comes first.
+const CLAUDE_MODELS: [&str; 4] = ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"];
+/// The order of the model lines in the Claude menu. Other lines follow.
+const CLAUDE_LINES: [&str; 4] = ["opus", "fable", "sonnet", "haiku"];
+/// How long a model list from the Models API is used before ZParen asks again.
+const MODELS_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const OPENAI_MODELS: [&str; 4] = ["gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna"];
 /// For Claude Code and Codex, `default` leaves the model to the agent's own settings.
 const DEFAULT_MODEL: &str = "default";
@@ -184,6 +189,8 @@ pub struct Assistant {
     session: Mutex<String>,
     /// The agents' own conversations that continue this one.
     threads: Mutex<BTreeMap<Provider, AgentThread>>,
+    /// The last model list from the Models API, and when it came.
+    claude_models: Mutex<Option<(std::time::Instant, Vec<String>)>>,
 }
 
 /// An agent's own conversation, and how much of the history it has seen.
@@ -244,6 +251,7 @@ impl Assistant {
             sessions_dir: data_dir.join("assistant-sessions"),
             session: Mutex::new(new_session_id()),
             threads: Mutex::default(),
+            claude_models: Mutex::default(),
         }
     }
 
@@ -352,7 +360,7 @@ impl Assistant {
     pub async fn status(&self) -> AssistantStatus {
         let config = self.config();
         let (claude, openai, claude_code, codex, local) = tokio::join!(
-            self.provider_status(Provider::Claude, &CLAUDE_MODELS),
+            self.claude_status(),
             self.provider_status(Provider::OpenAI, &OPENAI_MODELS),
             self.provider_status(Provider::ClaudeCode, &CLAUDE_MODELS),
             self.provider_status(Provider::Codex, &OPENAI_MODELS),
@@ -377,6 +385,38 @@ impl Assistant {
         }
         let source = self.credential(provider).await.map(|(_, s)| s);
         ProviderStatus { configured: source.is_some(), source, models: models.iter().map(|m| m.to_string()).collect(), note: None }
+    }
+
+    /// The Claude API models, from the Models API when it answers, else the built-in list.
+    async fn claude_status(&self) -> ProviderStatus {
+        let credential = self.credential(Provider::Claude).await;
+        let listed = match &credential {
+            Some((c, _)) => self.listed_claude_models(c).await,
+            None => None,
+        };
+        let models = listed.unwrap_or_else(|| CLAUDE_MODELS.iter().map(|m| m.to_string()).collect());
+        let source = credential.map(|(_, s)| s);
+        ProviderStatus { configured: source.is_some(), source, models, note: None }
+    }
+
+    /// The newest model of each line that the Models API lists, kept for an hour.
+    async fn listed_claude_models(&self, credential: &Credential) -> Option<Vec<String>> {
+        if let Some((at, models)) = &*self.claude_models.lock().await {
+            if at.elapsed() < MODELS_TTL {
+                return Some(models.clone());
+            }
+        }
+        let req = self.http.get(format!("{}/v1/models?limit=1000", self.base_url)).timeout(std::time::Duration::from_secs(3));
+        let resp = anthropic_headers(req, credential, &[]).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let models = newest_of_each_line(&resp.json::<Value>().await.ok()?);
+        if models.is_empty() {
+            return None;
+        }
+        *self.claude_models.lock().await = Some((std::time::Instant::now(), models.clone()));
+        Some(models)
     }
 
     /// Whether the local server answers, and the models it offers.
@@ -726,21 +766,8 @@ impl Assistant {
     }
 
     async fn stream_message(&self, cred: &Credential, model: &str, messages: &[Value], emit: &Emit) -> Result<Reply, String> {
-        let mut betas = vec![FALLBACK_BETA];
-        let mut req = self
-            .http
-            .post(format!("{}/v1/messages", self.base_url))
-            .header("content-type", "application/json")
-            .header("anthropic-version", API_VERSION);
-        match cred {
-            Credential::ApiKey(k) => req = req.header("x-api-key", k),
-            Credential::OAuth(t) => {
-                req = req.header("authorization", format!("Bearer {t}"));
-                betas.push(OAUTH_BETA);
-            }
-        }
-        let resp = req
-            .header("anthropic-beta", betas.join(","))
+        let req = self.http.post(format!("{}/v1/messages", self.base_url)).header("content-type", "application/json");
+        let resp = anthropic_headers(req, cred, &[FALLBACK_BETA])
             .json(&self.body(model, messages))
             .send()
             .await
@@ -927,6 +954,36 @@ fn openai_reply(response: &Value) -> Reply {
     }
     .into();
     reply
+}
+
+/// Adds the API version, the credential and the betas that an Anthropic API request needs.
+fn anthropic_headers(req: reqwest::RequestBuilder, credential: &Credential, betas: &[&str]) -> reqwest::RequestBuilder {
+    let mut betas = betas.to_vec();
+    let req = req.header("anthropic-version", API_VERSION);
+    let req = match credential {
+        Credential::ApiKey(k) => req.header("x-api-key", k),
+        Credential::OAuth(t) => {
+            betas.push(OAUTH_BETA);
+            req.header("authorization", format!("Bearer {t}"))
+        }
+    };
+    if betas.is_empty() { req } else { req.header("anthropic-beta", betas.join(",")) }
+}
+
+/// The newest model of each line in a Models API list, in the order of `CLAUDE_LINES`.
+/// Models with no line are left out.
+fn newest_of_each_line(list: &Value) -> Vec<String> {
+    let mut newest: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for m in list["data"].as_array().into_iter().flatten() {
+        let (Some(line), Some(id)) = (m["line"].as_str(), m["id"].as_str()) else { continue };
+        let created = m["created_at"].as_str().unwrap_or("");
+        if newest.get(line).is_none_or(|(c, _)| created > *c) {
+            newest.insert(line, (created, id));
+        }
+    }
+    let mut lines: Vec<_> = newest.into_iter().collect();
+    lines.sort_by_key(|(line, _)| CLAUDE_LINES.iter().position(|l| l == line).unwrap_or(CLAUDE_LINES.len()));
+    lines.into_iter().map(|(_, (_, id))| id.to_string()).collect()
 }
 
 /// The base URL of the local server's OpenAI-compatible API, from what the
@@ -1330,6 +1387,25 @@ impl SseBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offers_the_newest_model_of_each_line() {
+        let list = json!({"data": [
+            {"id": "claude-sonnet-5-6", "line": "sonnet", "created_at": "2026-12-08T00:00:00Z"},
+            {"id": "claude-haiku-5-5", "line": "haiku", "created_at": "2026-09-01T00:00:00Z"},
+            {"id": "claude-opus-5-5", "line": "opus", "created_at": "2026-08-01T00:00:00Z"},
+            {"id": "claude-opus-5-6", "line": "opus", "created_at": "2026-12-08T00:00:00Z"},
+            {"id": "claude-mythos-5-2", "line": "mythos", "created_at": "2026-11-01T00:00:00Z"},
+            {"id": "claude-fable-5-2", "line": "fable", "created_at": "2026-11-01T00:00:00Z"},
+            {"id": "claude-fable-5-1", "line": "fable", "created_at": "2026-07-01T00:00:00Z"},
+            {"id": "claude-experiment", "line": null, "created_at": "2026-12-20T00:00:00Z"},
+        ]});
+        assert_eq!(
+            newest_of_each_line(&list),
+            ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-mythos-5-2"]
+        );
+        assert!(newest_of_each_line(&json!({"error": {"message": "no"}})).is_empty());
+    }
 
     #[test]
     fn names_the_code_sent_with_a_message() {

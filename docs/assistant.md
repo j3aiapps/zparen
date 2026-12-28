@@ -19,7 +19,7 @@ Settings ▸ Assistant, which the gear icon in the assistant panel opens, has bo
 for that pair. The model menu under the chat groups the models the same way,
 as **Claude · API key**, **Claude · Login**, **Codex · API key** and
 **Codex · Login**. It switches even mid-conversation. Each pair keeps its own
-model. The API defaults are `claude-opus-5-5` and `gpt-6.1-sol`, and you can
+model. The API defaults are `claude-opus-5-6` and `gpt-6.1-sol`, and you can
 type any other model name. With a login, **Default model** uses the model
 that the command itself is set to. **Stop** ends a reply and any Lisp code the assistant was
 running for it.
