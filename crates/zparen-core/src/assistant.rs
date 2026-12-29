@@ -161,7 +161,7 @@ pub enum CredentialSource {
     Login,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Credential {
     ApiKey(String),
     OAuth(String),
@@ -190,7 +190,7 @@ pub struct Assistant {
     /// The agents' own conversations that continue this one.
     threads: Mutex<BTreeMap<Provider, AgentThread>>,
     /// The last model list from the Models API, and when it came.
-    claude_models: Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    claude_models: Mutex<Option<(std::time::Instant, Credential, Vec<String>)>>,
 }
 
 /// An agent's own conversation, and how much of the history it has seen.
@@ -399,10 +399,10 @@ impl Assistant {
         ProviderStatus { configured: source.is_some(), source, models, note: None }
     }
 
-    /// The newest model of each line that the Models API lists, kept for an hour.
+    /// The newest model of each line that the Models API lists, kept for an hour per credential.
     async fn listed_claude_models(&self, credential: &Credential) -> Option<Vec<String>> {
-        if let Some((at, models)) = &*self.claude_models.lock().await {
-            if at.elapsed() < MODELS_TTL {
+        if let Some((at, fetched_with, models)) = &*self.claude_models.lock().await {
+            if at.elapsed() < MODELS_TTL && fetched_with == credential {
                 return Some(models.clone());
             }
         }
@@ -415,7 +415,7 @@ impl Assistant {
         if models.is_empty() {
             return None;
         }
-        *self.claude_models.lock().await = Some((std::time::Instant::now(), models.clone()));
+        *self.claude_models.lock().await = Some((std::time::Instant::now(), credential.clone(), models.clone()));
         Some(models)
     }
 

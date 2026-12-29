@@ -5,6 +5,7 @@ use axum::routing::get;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use zparen_core::assistant::Provider;
 use zparen_core::session::SessionConfig;
 use zparen_core::workbench::{Request, Response, Workbench};
 
@@ -66,4 +67,9 @@ async fn the_claude_menu_lists_the_models_api_newest_of_each_line() {
     api.lock().unwrap().up = false;
     assert_eq!(claude_models().await, ["claude-opus-5-7", "claude-haiku-5-5"], "a list that came is kept");
     assert_eq!(api.lock().unwrap().calls.len(), 2, "no request while the list is fresh");
+
+    api.lock().unwrap().up = true;
+    wb.handle(Request::AssistantSetKey { provider: Provider::Claude, key: "other-key".into() }).await.unwrap();
+    assert_eq!(claude_models().await, ["claude-opus-5-7", "claude-haiku-5-5"]);
+    assert_eq!(api.lock().unwrap().calls.last().unwrap()["x-api-key"], "other-key", "a new key asks the API again");
 }
