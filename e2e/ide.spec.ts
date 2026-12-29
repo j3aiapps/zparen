@@ -364,7 +364,7 @@ test("assistant runs tools in the live image and its code can be inserted", asyn
   await settings.getByRole("button", { name: "Done" }).click();
 
   const model = page.getByRole("combobox", { name: "Model" });
-  await expect(model).toHaveValue("claude:claude-opus-5-5");
+  await expect(model).toHaveValue("claude:claude-opus-5-6");
   await model.selectOption("openai:gpt-6.1-sol");
   await expect(page.getByRole("heading", { name: "Connect Codex with an API key" }), "Codex with an API key asks for an OpenAI key").toBeVisible();
   await page.getByPlaceholder("sk-…").fill("e2e");
@@ -374,20 +374,20 @@ test("assistant runs tools in the live image and its code can be inserted", asyn
   await expect(page.locator(".chat-assistant strong").last(), "OpenAI answers in the same conversation, through the same tools").toHaveText("42");
   await expect(page.locator(".chat-assistant").last()).toContainText("OpenAI says");
   await expect(page.locator(".chat-tool .dot.ready")).toHaveCount(2);
-  await model.selectOption("claude:claude-sonnet-5-5");
+  await model.selectOption("claude:claude-sonnet-5-6");
   await expect(page.getByPlaceholder("Ask Claude…  ⏎ to send")).toBeVisible();
   await page.keyboard.press("ControlOrMeta+,");
   await page.getByTestId("settings").getByRole("button", { name: "Assistant" }).click();
   await expect(page.getByRole("combobox", { name: "Assistant" }), "Settings shows the chat's choice").toHaveValue("claude");
   await expect(page.getByRole("combobox", { name: "Sign in with" })).toHaveValue("api");
-  await expect(page.getByRole("combobox", { name: "Claude model" })).toHaveValue("claude-sonnet-5-5");
+  await expect(page.getByRole("combobox", { name: "Claude model" })).toHaveValue("claude-sonnet-5-6");
   await page.getByRole("combobox", { name: "Assistant" }).selectOption("codex");
   await expect(page.getByRole("combobox", { name: "Codex model" }), "each pair keeps its own model").toHaveValue("gpt-6.1-sol");
   await expect(page.getByRole("textbox", { name: "OpenAI API key" })).toBeVisible();
   await page.getByRole("combobox", { name: "Assistant" }).selectOption("claude");
-  await page.getByRole("combobox", { name: "Claude model" }).selectOption("claude-opus-5-5");
+  await page.getByRole("combobox", { name: "Claude model" }).selectOption("claude-opus-5-6");
   await page.getByRole("button", { name: "Done" }).click();
-  await expect(model, "the chat follows a change made in Settings").toHaveValue("claude:claude-opus-5-5");
+  await expect(model, "the chat follows a change made in Settings").toHaveValue("claude:claude-opus-5-6");
 
   await page.getByTitle("New conversation").click();
   await expect(page.locator(".chat-user")).toHaveCount(0);
@@ -450,7 +450,7 @@ test("a local model answers through its server's OpenAI-compatible API, with the
   await shots(page, "assistant-local-chat");
   await expect(page.locator(".chat-error")).toHaveCount(0);
 
-  await model.selectOption("claude:claude-opus-5-5");
+  await model.selectOption("claude:claude-opus-5-6");
   await expect(page.getByPlaceholder("Ask Claude…  ⏎ to send")).toBeVisible();
 });
 
@@ -526,7 +526,7 @@ test("Claude Code and Codex answer with their own login, in the same conversatio
   await page.keyboard.press("Enter");
   await expect(reply, "an agent joining later is told what was said").toHaveText("Codex says 42 (new) and knows the earlier turns.");
 
-  await model.selectOption("claude:claude-opus-5-5");
+  await model.selectOption("claude:claude-opus-5-6");
   await page.getByPlaceholder("Ask Claude…  ⏎ to send").fill("What is six times seven?");
   await page.keyboard.press("Enter");
   await expect(page.locator(".chat-assistant strong").last(), "the API continues the same history").toHaveText("42");
@@ -555,7 +555,7 @@ test("Claude Code and Codex answer with their own login, in the same conversatio
   await page.getByRole("combobox", { name: "Assistant" }).selectOption("claude");
   await page.getByRole("combobox", { name: "Sign in with" }).selectOption("api");
   await page.getByRole("button", { name: "Done" }).click();
-  await expect(model).toHaveValue("claude:claude-opus-5-5");
+  await expect(model).toHaveValue("claude:claude-opus-5-6");
 });
 
 test("vim editing with parinfer, completion, arglists, notes and definitions", async ({ page }) => {

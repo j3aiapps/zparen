@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 
 const sse = (events) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-const start = { type: "message_start", message: { id: "msg", type: "message", role: "assistant", content: [], model: "claude-opus-5-5" } };
+const start = { type: "message_start", message: { id: "msg", type: "message", role: "assistant", content: [], model: "claude-opus-5-6" } };
 
 // OpenAI's Responses API: evaluate (* 6 7) with a tool, then answer.
 function openai({ input }, res) {
@@ -31,7 +31,7 @@ createServer((req, res) => {
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     if (req.url === "/v1/responses") return openai(JSON.parse(body), res);
-    if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: [{ id: "qwen3:8b" }, { id: "llama3.2:3b" }] }));
+    if (req.url.startsWith("/v1/models")) return res.end(JSON.stringify({ object: "list", data: [{ id: "qwen3:8b" }, { id: "llama3.2:3b" }] }));
     if (req.url === "/v1/chat/completions") return chat(JSON.parse(body), res);
     const { messages } = JSON.parse(body);
     // As the API does, refuse a tool call whose result does not come next.

@@ -28,7 +28,7 @@ async fn messages(State(seen): State<Arc<Mutex<Seen>>>, headers: HeaderMap, body
         s.headers.push(headers);
         s.bodies.len()
     };
-    let start = json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-5-5"}});
+    let start = json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-5-6"}});
     if turn == 1 {
         sse(&[
             start,
@@ -102,7 +102,7 @@ async fn tool_loop_runs_lisp_and_echoes_history() {
 
     let s = seen.lock().unwrap();
     let first = &s.bodies[0];
-    assert_eq!(first["model"], "claude-opus-5-5");
+    assert_eq!(first["model"], "claude-opus-5-6");
     assert_eq!(first["thinking"]["type"], "adaptive");
     assert_eq!(first["fallbacks"], "default");
     assert!(first.get("temperature").is_none());
