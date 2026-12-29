@@ -1,8 +1,8 @@
 import { Marked } from "marked";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { type Exercise, exercisesPassed, type Lesson, lessonBranch, lessonDone, lessonSource, LESSONS, LEVELS, type Progress, progress, projectLessons, startsProject } from "../learn/course";
+import { courseLevels, type CourseId, type Exercise, exercisesPassed, type Lesson, lessonBranch, lessonDone, lessonSource, type Progress, progress, projectLessons, startsProject } from "../learn/course";
 import { escapeHtml, highlightLispHtml } from "../editor/lispSyntax";
-import { COMMON_LISP } from "../lisp/syntax";
+import { COMMON_LISP, SCHEME } from "../lisp/syntax";
 import {
   abortMerge,
   addWaitingLesson,
@@ -10,6 +10,7 @@ import {
   askForHint,
   check,
   continueCourse,
+  courseKind,
   findCourse,
   finishLesson,
   goToCode,
@@ -22,6 +23,7 @@ import {
   startProject,
   toggleShown,
   useLearn,
+  lessons as courseLessonList,
 } from "../learn/learn";
 import { openExternal } from "../platform";
 import { set, useStore } from "../store";
@@ -33,7 +35,24 @@ import { displayKey, modKey } from "../os";
 
 const ON_LISP = "https://paulgraham.com/onlisp.html";
 
-/** Markdown for lesson text. Lisp blocks get Run and Copy, and HTML in a lesson is shown as text. */
+/** The books each course follows, to read online. */
+const BOOKS: Record<CourseId, { title: string; url: string }[]> = {
+  lisp: [{ title: "On Lisp", url: ON_LISP }],
+  scheme: [
+    { title: "The Scheme Programming Language", url: "https://www.scheme.com/tspl4/" },
+    { title: "SICP", url: "https://sarabander.github.io/sicp/html/Chapter-4.xhtml" },
+  ],
+};
+
+/** The lessons and levels of the course the panel shows. */
+const LESSONS_NOW = () => courseLessonList();
+const LEVELS_NOW = () => courseLevels(courseKind());
+
+/** The syntax of the course's code, and what runs it. */
+const syntaxNow = () => (courseKind() === "scheme" ? SCHEME : COMMON_LISP);
+const notRunning = () => `${courseKind() === "scheme" ? "Chez Scheme" : "Lisp"} is not running`;
+
+/** Markdown for lesson text. Lisp and Scheme blocks get Run and Copy, and HTML in a lesson is shown as text. */
 function renderProse(md: string): { html: string; codes: string[] } {
   const codes: string[] = [];
   const marked = new Marked({
@@ -41,11 +60,11 @@ function renderProse(md: string): { html: string; codes: string[] } {
     renderer: {
       html: ({ text }) => escapeHtml(text),
       code: ({ text, lang }) => {
-        if (lang && lang !== "lisp") return `<pre class="learn-plain">${escapeHtml(text)}</pre>`;
+        if (lang && lang !== "lisp" && lang !== "scheme") return `<pre class="learn-plain">${escapeHtml(text)}</pre>`;
         const i = codes.push(text) - 1;
         return `<div class="learn-code" tabindex="0" data-code="${i}"><div class="learn-code-actions">
 <button class="btn" data-copy="${i}" title="Copy the code">Copy</button>
-<button class="btn" data-run="${i}" title="Run it in the REPL (${displayKey("Mod-Enter")})">Run <kbd>${displayKey("Mod-Enter")}</kbd></button></div><pre>${highlightLispHtml(COMMON_LISP, text)}</pre></div>`;
+<button class="btn" data-run="${i}" title="Run it in the REPL (${displayKey("Mod-Enter")})">Run <kbd>${displayKey("Mod-Enter")}</kbd></button></div><pre>${highlightLispHtml(lang === "scheme" ? SCHEME : COMMON_LISP, text)}</pre></div>`;
       },
     },
   });
@@ -83,9 +102,10 @@ function Prose({ md, className = "learn-prose" }: { md: string; className?: stri
 function useCourseProgress(): Progress {
   const git = useLearn((s) => s.git);
   const sources = useLearn((s) => s.sources);
+  const kind = useLearn((s) => s.course?.kind);
   return useMemo(
-    () => progress(git ?? { branch: null, git: false, dirty: false, merging: false, conflicts: [], branches: [], finished: [], passed: [] }, sources),
-    [git, sources],
+    () => progress(git ?? { branch: null, git: false, dirty: false, merging: false, conflicts: [], branches: [], finished: [], passed: [] }, sources, LESSONS_NOW()),
+    [git, sources, kind],
   );
 }
 
@@ -101,7 +121,9 @@ function Menu({ onClose, lesson }: { onClose: () => void; lesson: Lesson | null 
       {course && item("Show Course History", showHistory)}
       {course && lesson && item("Open the Lesson's File", () => actions.navigate(`${course.root}/${lessonSource(lesson)}`))}
       {course && item("Open README", () => actions.navigate(`${course.root}/README.md`))}
-      {item("Read On Lisp Online", () => openExternal(ON_LISP))}
+      {BOOKS[courseKind()].map((b) => (
+        <Fragment key={b.url}>{item(`Read ${b.title} Online`, () => openExternal(b.url))}</Fragment>
+      ))}
     </div>
   );
 }
@@ -118,12 +140,12 @@ function NotCourse() {
         {found ? (
           <p className="learn-dim">Your course is in {found.split("/").pop()}. Continue opens it where you stopped.</p>
         ) : (
-          <p className="learn-dim">A course project has a file for each lesson, FiveAM tests, and a git branch per lesson that records your progress.</p>
+          <p className="learn-dim">A course project has a file for each lesson, tests for each exercise, and a git branch per lesson that records your progress.</p>
         )}
         <div>
           {found ? (
             <button className="btn primary" onClick={() => void openCourse(found)} title={found}>
-              Continue Learning Lisp
+              Continue Learning {courseKind() === "scheme" ? "Scheme" : "Lisp"}
             </button>
           ) : (
             <button className="btn primary" onClick={() => set({ newProject: "course" })}>
@@ -140,8 +162,8 @@ function NotCourse() {
 function Outline({ p }: { p: Progress | null }) {
   return (
     <>
-      {LEVELS.map((level) => {
-        const lessons = LESSONS.filter((l) => l.level === level.id);
+      {LEVELS_NOW().map((level) => {
+        const lessons = LESSONS_NOW().filter((l) => l.level === level.id);
         const done = p ? lessons.filter((l) => lessonDone(p, l)).length : 0;
         return (
           <section key={level.id} className="learn-level" aria-label={level.title}>
@@ -176,7 +198,7 @@ function ProjectHead({ l, p }: { l: Lesson; p: Progress | null }) {
         <button
           className="btn link"
           disabled={!!busy || !ready}
-          title={ready ? `Start the ${l.project} project at lesson ${l.number}, without the lessons before it` : "Lisp is not running"}
+          title={ready ? `Start the ${l.project} project at lesson ${l.number}, without the lessons before it` : notRunning()}
           onClick={() => void startProject(l)}
         >
           Start Project
@@ -192,7 +214,7 @@ function LessonRow({ l, p }: { l: Lesson; p: Progress | null }) {
   const done = p && lessonDone(p, l);
   const here = p?.onLesson?.id === l.id;
   const passed = p ? exercisesPassed(p, l) : 0;
-  const before = LESSONS[LESSONS.indexOf(l) - 1];
+  const before = LESSONS_NOW()[LESSONS_NOW().indexOf(l) - 1];
   return (
     <button className={`learn-row ${here && !done ? "current" : ""} ${reached ? "" : "ahead"}`} onClick={() => showLesson(l.id)}>
       <span className="learn-mark" aria-hidden>
@@ -213,10 +235,10 @@ function CourseView() {
   const git = useLearn((s) => s.git);
   const busy = useLearn((s) => s.busy);
   const ready = useStore((s) => s.status.session.state === "ready");
-  const lessons = LESSONS.length;
-  const exercises = LESSONS.reduce((n, l) => n + l.exercises.length, 0);
-  const done = LESSONS.filter((l) => lessonDone(p, l)).length;
-  const passed = LESSONS.reduce((n, l) => n + exercisesPassed(p, l), 0);
+  const lessons = LESSONS_NOW().length;
+  const exercises = LESSONS_NOW().reduce((n, l) => n + l.exercises.length, 0);
+  const done = LESSONS_NOW().filter((l) => lessonDone(p, l)).length;
+  const passed = LESSONS_NOW().reduce((n, l) => n + exercisesPassed(p, l), 0);
   const fresh = passed === 0 && done === 0 && !git?.branches.length;
   const waiting = waitingLesson(p);
   const label = p.current ? `${p.onLesson?.id === p.current.id || git?.branches.includes(lessonBranch(p.current)) ? "Continue" : "Start"}: ${p.current.title}` : null;
@@ -236,22 +258,22 @@ function CourseView() {
           <>
             <p className="learn-dim">You finished every lesson this project has. This ZParen brings more.</p>
             <div>
-              <button className="btn primary" disabled={!!busy || !ready} title={ready ? undefined : "Lisp is not running"} onClick={() => void addWaitingLesson(waiting)}>
+              <button className="btn primary" disabled={!!busy || !ready} title={ready ? undefined : notRunning()} onClick={() => void addWaitingLesson(waiting)}>
                 {busy ?? `Add Lesson ${waiting.number}: ${waiting.title}`}
               </button>
             </div>
           </>
         ) : label ? (
           <div>
-            <button className="btn primary" disabled={!!busy || !ready} title={ready ? undefined : "Lisp is not running"} onClick={() => void continueCourse()}>
+            <button className="btn primary" disabled={!!busy || !ready} title={ready ? undefined : notRunning()} onClick={() => void continueCourse()}>
               {busy ?? label}
             </button>
           </div>
         ) : (
           <p>
             <strong>You finished every lesson this ZParen has.</strong> More lessons arrive with ZParen updates; until then,{" "}
-            <a href="#" onClick={(e) => (e.preventDefault(), void openExternal(ON_LISP))}>
-              On Lisp
+            <a href="#" onClick={(e) => (e.preventDefault(), void openExternal(BOOKS[courseKind()][0].url))}>
+              {BOOKS[courseKind()][0].title}
             </a>{" "}
             is free to read.
           </p>
@@ -359,7 +381,7 @@ function Card({ l, e, p, canCheck, why }: { l: Lesson; e: Exercise; p: Progress;
       {e.hint && shown[`hint:${e.key}`] && <Prose md={e.hint} className="learn-reveal" />}
       {shown[`solution:${e.key}`] && (
         <div className="learn-reveal code">
-          <pre dangerouslySetInnerHTML={{ __html: highlightLispHtml(COMMON_LISP, e.solution) }} />
+          <pre dangerouslySetInnerHTML={{ __html: highlightLispHtml(syntaxNow(), e.solution) }} />
           <span className="learn-dim">Shown here only. It is never written into your file.</span>
         </div>
       )}
@@ -371,7 +393,7 @@ function ConflictBanner() {
   const git = useLearn((s) => s.git);
   const root = useLearn((s) => s.course?.root);
   if (!git?.merging) return null;
-  const lesson = LESSONS.find((l) => git.conflicts.some((c) => c === lessonSource(l)));
+  const lesson = LESSONS_NOW().find((l) => git.conflicts.some((c) => c === lessonSource(l)));
   return (
     <div className="learn-banner" role="alert">
       <p>
@@ -400,16 +422,16 @@ function LessonView({ l }: { l: Lesson }) {
   const busy = useLearn((s) => s.busy);
   const arrived = useLearn((s) => s.arrived);
   const ready = useStore((s) => s.status.session.state === "ready");
-  const index = LESSONS.indexOf(l);
-  const before = LESSONS[index - 1];
-  const next = LESSONS[index + 1];
+  const index = LESSONS_NOW().indexOf(l);
+  const before = LESSONS_NOW()[index - 1];
+  const next = LESSONS_NOW()[index + 1];
   const reached = p.reached.includes(l);
   const done = lessonDone(p, l);
   const here = p.onLesson?.id === l.id;
   const allPassed = l.exercises.every((e) => p.passed.has(e.key));
   const canCheck = ready && here && !done;
   const why = !ready
-    ? "Lisp is not running"
+    ? notRunning()
     : !reached
       ? startsProject(l)
         ? `Start the project, or finish lesson ${before?.number} first`
@@ -427,7 +449,7 @@ function LessonView({ l }: { l: Lesson }) {
       <div className="learn-lesson-head">
         <h2>{l.title}</h2>
         <div className="learn-dim">
-          {LEVELS.find((x) => x.id === l.level)?.title}
+          {LEVELS_NOW().find((x) => x.id === l.level)?.title}
           {l.project && ` · Project: ${l.project}, part ${projectLessons(l).indexOf(l) + 1} of ${projectLessons(l).length}`}
           {l.reading && ` · ${l.reading}`}
         </div>
@@ -459,7 +481,7 @@ function LessonView({ l }: { l: Lesson }) {
             main, and makes the branch <code>{lessonBranch(l)}</code>. Your open files are saved first.
           </p>
           <div>
-            <button className="btn primary" disabled={!!busy || !ready || git?.merging} title={ready ? undefined : "Lisp is not running"} onClick={() => void startProject(l)}>
+            <button className="btn primary" disabled={!!busy || !ready || git?.merging} title={ready ? undefined : notRunning()} onClick={() => void startProject(l)}>
               {busy ?? "Start Project"}
             </button>
           </div>
@@ -471,7 +493,7 @@ function LessonView({ l }: { l: Lesson }) {
             This lesson came with a ZParen update. Adding it writes <code>{lessonSource(l)}</code> and its tests on main.
           </p>
           <div>
-            <button className="btn primary" disabled={!!busy || !ready} title={ready ? undefined : "Lisp is not running"} onClick={() => void addWaitingLesson(l)}>
+            <button className="btn primary" disabled={!!busy || !ready} title={ready ? undefined : notRunning()} onClick={() => void addWaitingLesson(l)}>
               {busy ?? "Add Lesson"}
             </button>
           </div>
@@ -485,7 +507,7 @@ function LessonView({ l }: { l: Lesson }) {
             {git?.branches.includes(lessonBranch(l)) ? "" : " from main"} and opens <code>{lessonSource(l)}</code>. Your open files are saved first.
           </p>
           <div>
-            <button className="btn primary" disabled={!!busy || !ready || git?.merging} title={ready ? undefined : "Lisp is not running"} onClick={() => void startLesson(l)}>
+            <button className="btn primary" disabled={!!busy || !ready || git?.merging} title={ready ? undefined : notRunning()} onClick={() => void startLesson(l)}>
               {busy ?? (git?.branches.includes(lessonBranch(l)) ? "Continue Lesson" : "Start Lesson")}
             </button>
           </div>
@@ -497,7 +519,7 @@ function LessonView({ l }: { l: Lesson }) {
           <summary>
             Provided code, at the top of <code>{lessonSource(l)}</code>
           </summary>
-          <Prose md={"```lisp\n" + l.given + "\n```"} />
+          <Prose md={"```" + (l.course === "scheme" ? "scheme" : "lisp") + "\n" + l.given + "\n```"} />
         </details>
       )}
       {l.reading && <p className="learn-dim">Read more: {l.reading}.</p>}
@@ -556,7 +578,7 @@ export function LearnPanel() {
   const git = useLearn((s) => s.git);
   const [menu, setMenu] = useState(false);
   const body = useRef<HTMLDivElement>(null);
-  const lesson = course ? (LESSONS.find((l) => l.id === lessonId) ?? null) : null;
+  const lesson = course ? (LESSONS_NOW().find((l) => l.id === lessonId) ?? null) : null;
 
   useEffect(() => {
     void refreshCourse();
@@ -570,8 +592,8 @@ export function LearnPanel() {
   useEffect(() => body.current?.querySelector(".learn-body")?.scrollTo(0, 0), [lessonId]);
 
   const go = (delta: number) => {
-    if (!lesson) return delta > 0 && LESSONS[0] && showLesson(LESSONS[0].id);
-    const to = LESSONS[LESSONS.indexOf(lesson) + delta];
+    if (!lesson) return delta > 0 && LESSONS_NOW()[0] && showLesson(LESSONS_NOW()[0].id);
+    const to = LESSONS_NOW()[LESSONS_NOW().indexOf(lesson) + delta];
     showLesson(to ? to.id : null);
   };
 

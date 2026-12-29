@@ -30,15 +30,20 @@ pub enum Request {
     NewProject { parent: String, name: String, #[serde(default)] deps: NewDeps, #[serde(default)] language: NewLanguage },
     /// Which dependency managers a new project can use on this Mac.
     NewProjectChoices,
-    /// Makes a Lisp course project from FILES, pins FiveAM, commits, and opens it.
+    /// Makes a course project from FILES, commits, and opens it. A Lisp course
+    /// pins FiveAM first. With SCHEME set, it is the Scheme course, which needs no dependency.
     #[serde(rename_all = "camelCase")]
-    NewCourse { parent: String, name: String, files: Vec<CourseFile> },
+    NewCourse { parent: String, name: String, files: Vec<CourseFile>, #[serde(default)] scheme: bool },
     /// A git step in the open course project.
     #[serde(rename_all = "camelCase")]
     CourseGit { op: CourseGitOp },
     /// The progress of the course project at ROOT, open or not. It only reads.
     #[serde(rename_all = "camelCase")]
     CourseState { root: String },
+    /// Runs the open Scheme course's `tests/run.ss` in a new Chez, with ARGS
+    /// after `--zparen`, and answers what it printed. The REPL is not touched.
+    #[serde(rename_all = "camelCase")]
+    CourseCheck { args: Vec<String> },
     CloseProject,
     ProjectSystems,
     #[serde(rename_all = "camelCase")]
@@ -230,6 +235,9 @@ pub enum Response {
     GitStatus { files: Vec<crate::git::GitFile> },
     #[serde(rename_all = "camelCase")]
     CourseGit { reply: CourseGitReply },
+    /// What a course check printed.
+    #[serde(rename_all = "camelCase")]
+    CourseCheck { output: String },
     Ok,
 }
 
@@ -617,8 +625,8 @@ impl Workbench {
                 let root = project::create(Path::new(&parent), &name, deps, language).map_err(|e| e.to_string())?;
                 self.open_project(&root).await
             }
-            Request::NewCourse { parent, name, files } => {
-                let root = tokio::task::spawn_blocking(move || course::create(Path::new(&parent), &name, &files))
+            Request::NewCourse { parent, name, files, scheme } => {
+                let root = tokio::task::spawn_blocking(move || course::create(Path::new(&parent), &name, &files, scheme))
                     .await
                     .map_err(|e| e.to_string())??;
                 self.open_project(&root).await
@@ -627,6 +635,12 @@ impl Workbench {
                 let root = PathBuf::from(self.project().await?.root);
                 let reply = tokio::task::spawn_blocking(move || course::run(&root, &op)).await.map_err(|e| e.to_string())??;
                 Ok(Response::CourseGit { reply })
+            }
+            Request::CourseCheck { args } => {
+                let root = PathBuf::from(self.project().await?.root);
+                let chez = self.configured().chez;
+                let output = course::check(&chez, &root, &args).await?;
+                Ok(Response::CourseCheck { output })
             }
             Request::CourseState { root } => {
                 let reply = tokio::task::spawn_blocking(move || course::run(Path::new(&root), &CourseGitOp::State)).await.map_err(|e| e.to_string())??;

@@ -12,7 +12,12 @@ import { testKeyText } from "../os";
 
 export type Level = "beginner" | "intermediate" | "advanced" | "master";
 
-export const LEVELS: { id: Level; title: string; reading: string }[] = [
+/** The courses ZParen teaches: Common Lisp, and Scheme on Chez Scheme. */
+export type CourseId = "lisp" | "scheme";
+
+export type LevelInfo = { id: Level; title: string; reading: string };
+
+export const LEVELS: LevelInfo[] = [
   { id: "beginner", title: "Beginner", reading: "ANSI Common Lisp, ch. 2–5" },
   { id: "intermediate", title: "Intermediate", reading: "ANSI Common Lisp, ch. 6–11 and 14" },
   { id: "advanced", title: "Advanced", reading: "ANSI Common Lisp, ch. 11–14; On Lisp, ch. 2–5" },
@@ -41,6 +46,8 @@ export type Exercise = {
 };
 
 export type Lesson = {
+  /** The course the lesson belongs to. */
+  course: CourseId;
   /** The file name without its extension, such as 03-lists; it names the lesson's files and branch. */
   id: string;
   number: number;
@@ -83,7 +90,12 @@ export function definedName(code: string): string | null {
   return /\(\s*def(?:un|macro|generic)\s+([^\s()]+)/i.exec(code)?.[1]?.toLowerCase() ?? null;
 }
 
-export function parseLesson(id: string, text: string): Lesson {
+/** The name the first Scheme definition in `code` defines: (define (name ...)), (define name ...) or (define-syntax name ...). */
+export function definedSchemeName(code: string): string | null {
+  return /\(\s*define(?:-syntax)?\s+\(?\s*([^\s()\[\]]+)/.exec(code)?.[1] ?? null;
+}
+
+export function parseLesson(id: string, text: string, course: CourseId = "lisp"): Lesson {
   const number = Number(/^(\d+)-/.exec(id)?.[1]);
   if (!Number.isInteger(number) || number < 1) throw new Error(`${id}: a lesson file is named NN-name.md`);
   const { fields, rest } = frontMatter(text.replace(/\r\n/g, "\n"));
@@ -107,7 +119,7 @@ export function parseLesson(id: string, text: string): Lesson {
     }
     const starts = [...taken.stub, ...taken.fix];
     if (starts.length !== 1) throw new Error(`${id}: exercise "${title}" needs one stub or fix block`);
-    const name = definedName(starts[0]);
+    const name = course === "scheme" ? definedSchemeName(starts[0]) : definedName(starts[0]);
     if (!name) throw new Error(`${id}: exercise "${title}" has a stub that defines nothing`);
     return {
       key: `${nn}/${i + 1}`,
@@ -124,6 +136,7 @@ export function parseLesson(id: string, text: string): Lesson {
     };
   });
   return {
+    course,
     id,
     number,
     title: fields.title ?? id,
@@ -136,21 +149,39 @@ export function parseLesson(id: string, text: string): Lesson {
   };
 }
 
-const files = import.meta.glob("./lessons/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const parseAll = (files: Record<string, string>, course: CourseId): Lesson[] =>
+  Object.entries(files)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, text]) => parseLesson(path.replace(/^.*\/|\.md$/g, ""), text, course));
 
-export const LESSONS: Lesson[] = Object.entries(files)
-  .sort(([a], [b]) => a.localeCompare(b))
-  .map(([path, text]) => parseLesson(path.replace(/^.*\/|\.md$/g, ""), text));
+export const LESSONS: Lesson[] = parseAll(import.meta.glob("./lessons/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>, "lisp");
+
+/** The Scheme course's lessons, after The Scheme Programming Language and SICP chapter 4. */
+export const SCHEME_LESSONS: Lesson[] = parseAll(import.meta.glob("./scheme/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>, "scheme");
+
+export const SCHEME_LEVELS: LevelInfo[] = [
+  { id: "beginner", title: "Beginner", reading: "TSPL4, ch. 2" },
+  { id: "intermediate", title: "Intermediate", reading: "TSPL4, ch. 3–7" },
+  { id: "advanced", title: "Advanced", reading: "TSPL4, ch. 3, 8, 9 and 11" },
+  { id: "master", title: "Master", reading: "SICP, ch. 4" },
+];
+
+/** Every lesson of COURSE, in order. */
+export const courseLessons = (course: CourseId): Lesson[] => (course === "scheme" ? SCHEME_LESSONS : LESSONS);
+
+/** The levels of COURSE, with the reading each one follows. */
+export const courseLevels = (course: CourseId): LevelInfo[] => (course === "scheme" ? SCHEME_LEVELS : LEVELS);
 
 /** The lessons of L's project, in order: empty when L is not part of one. */
-export const projectLessons = (l: Lesson) => (l.project ? LESSONS.filter((x) => x.project === l.project) : []);
+export const projectLessons = (l: Lesson) => (l.project ? courseLessons(l.course).filter((x) => x.project === l.project) : []);
 
 /** True when L begins a project, which can be started without the lessons before it. */
 export const startsProject = (l: Lesson) => projectLessons(l)[0]?.id === l.id;
 
 export const lessonBranch = (l: Lesson) => `lesson/${l.id}`;
-export const lessonSource = (l: Lesson) => `src/${l.id}.lisp`;
-export const lessonTests = (l: Lesson) => `tests/${l.id}.lisp`;
+const extension = (l: Lesson) => (l.course === "scheme" ? "ss" : "lisp");
+export const lessonSource = (l: Lesson) => `src/${l.id}.${extension(l)}`;
+export const lessonTests = (l: Lesson) => `tests/${l.id}.${extension(l)}`;
 
 /**
  * The package L's code is in. Lessons on their own share the course's package,
@@ -173,7 +204,7 @@ export const progressMessage = (l: Lesson) => `Work in progress on lesson ${l.nu
 const plain = (md: string) => md.replace(/`([^`]*)`/g, "$1").replace(/\*\*?([^*]+)\*\*?/g, "$1").replace(/\s+/g, " ").trim();
 
 /** Text as `;;;` comment lines no wider than about 72 columns. */
-function comment(text: string, width = 68): string {
+export function comment(text: string, width = 68): string {
   const lines: string[] = [];
   for (const para of text.split(/\n\s*\n/)) {
     let line = "";
@@ -395,21 +426,21 @@ export type Progress = {
   current: Lesson | null;
 };
 
-export function progress(state: CourseState, sourceFiles: string[]): Progress {
+export function progress(state: CourseState, sourceFiles: string[], lessons: Lesson[] = LESSONS): Progress {
   const have = new Set(sourceFiles);
-  const reached = LESSONS.filter((l) => have.has(`${l.id}.lisp`));
-  const finished = new Set(LESSONS.filter((l) => state.finished.includes(String(l.number).padStart(2, "0"))).map((l) => l.id));
-  const onLesson = LESSONS.find((l) => state.branch === lessonBranch(l)) ?? null;
+  const reached = lessons.filter((l) => have.has(lessonSource(l).slice("src/".length)));
+  const finished = new Set(lessons.filter((l) => state.finished.includes(String(l.number).padStart(2, "0"))).map((l) => l.id));
+  const onLesson = lessons.find((l) => state.branch === lessonBranch(l)) ?? null;
   // A project can start ahead of the lessons before it, so several lessons can
   // wait at once. The one to go on with: the lesson checked out, else the
   // latest one started, else the one after the latest finished, else the first.
   const open = reached.filter((l) => !finished.has(l.id));
   const started = open.filter((l) => state.branches.includes(lessonBranch(l)));
-  const lastDone = Math.max(-1, ...LESSONS.map((l, i) => (finished.has(l.id) ? i : -1)));
+  const lastDone = Math.max(-1, ...lessons.map((l, i) => (finished.has(l.id) ? i : -1)));
   const current =
     (onLesson && !finished.has(onLesson.id) ? onLesson : null) ??
     started[started.length - 1] ??
-    open.find((l) => LESSONS.indexOf(l) > lastDone) ??
+    open.find((l) => lessons.indexOf(l) > lastDone) ??
     open[0] ??
     null;
   return { reached, finished, passed: new Set(state.passed), onLesson, current };
