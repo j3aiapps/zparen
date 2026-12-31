@@ -7,7 +7,38 @@ use zparen_core::swank::{Debugger, Event};
 
 async fn start() -> Session {
     let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
-    Session::start(&SessionConfig::new(resources)).await.expect("sbcl starts")
+    let s = Session::start(&SessionConfig::new(resources)).await.expect("sbcl starts");
+    close_forgotten_debuggers(&s);
+    s
+}
+
+/// Aborts a debugger that a test leaves open, so the request that opened it
+/// fails the test. The request waits forever otherwise, and so does the run.
+fn close_forgotten_debuggers(s: &Session) {
+    let conn = s.conn.clone();
+    let mut events = conn.subscribe();
+    tokio::spawn(async move {
+        let mut open: Vec<(Debugger, tokio::time::Instant)> = Vec::new();
+        loop {
+            let next = open.first().map(|(_, at)| *at + Duration::from_secs(20));
+            let event = tokio::select! {
+                e = events.recv() => e,
+                _ = async { tokio::time::sleep_until(next.unwrap()).await }, if next.is_some() => {
+                    let (d, _) = open.remove(0);
+                    eprintln!("nothing answered this debugger, so the test aborts it: {}\n{:#?}", d.condition, d.frames.iter().take(8).map(|f| &f.description).collect::<Vec<_>>());
+                    let conn = conn.clone();
+                    tokio::spawn(async move { Op::DebuggerTopLevel { thread: d.thread }.run(&conn).await });
+                    continue;
+                }
+            };
+            match event {
+                Ok(Event::Debug(d)) => open.push((d, tokio::time::Instant::now())),
+                Ok(Event::DebugReturn { thread, level, .. }) => open.retain(|(d, _)| d.thread != thread || d.level != level),
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 async fn next_debugger(events: &mut Receiver<Event>) -> Debugger {

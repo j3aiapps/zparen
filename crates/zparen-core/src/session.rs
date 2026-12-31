@@ -40,6 +40,8 @@ pub struct SessionConfig {
     pub sbcl_home: Option<PathBuf>,
     /// An SBCL to fall back on, laid out as bin/sbcl and lib/sbcl.
     pub bundled_sbcl: Option<PathBuf>,
+    /// The installed SBCL that the bundled one stands in for, and why.
+    pub avoided_sbcl: Option<String>,
     pub resources: PathBuf,
     pub cwd: PathBuf,
     pub cache_dir: PathBuf,
@@ -58,7 +60,8 @@ pub struct SessionConfig {
 }
 
 impl SessionConfig {
-    /// Uses the SBCL in `dir` (laid out as bin/sbcl and lib/sbcl) when none is installed.
+    /// Uses the SBCL in `dir` (laid out as bin/sbcl and lib/sbcl) when none is
+    /// installed, or when the installed one is a version that breaks ZParen.
     pub fn with_bundled_sbcl(mut self, dir: &std::path::Path) -> SessionConfig {
         self.bundled_sbcl = Some(dir.to_path_buf());
         self.resolve_sbcl();
@@ -66,15 +69,17 @@ impl SessionConfig {
     }
 
     /// Looks for SBCL again, so one installed while ZParen runs is found:
-    /// an installed SBCL first, then the bundled one.
+    /// an installed SBCL first, then the bundled one. `$ZPAREN_SBCL` is used
+    /// whatever its version.
     pub fn resolve_sbcl(&mut self) {
-        if self.sbcl.is_file() && self.sbcl_home.is_none() {
-            return;
-        }
-        let installed = find_sbcl();
-        let bundled = self.bundled_sbcl.as_ref().map(|d| (d.join("bin/sbcl"), d.join("lib/sbcl")));
+        let installed = if self.sbcl.is_file() && self.sbcl_home.is_none() { self.sbcl.clone() } else { find_sbcl() };
+        let bundled = self.bundled_sbcl.as_ref().map(|d| (d.join("bin/sbcl"), d.join("lib/sbcl"))).filter(|(program, _)| program.is_file());
+        self.avoided_sbcl = match &bundled {
+            Some((program, _)) if installed.is_file() && std::env::var_os("ZPAREN_SBCL").is_none() => avoid(&installed, program),
+            _ => None,
+        };
         match bundled {
-            Some((program, home)) if !installed.is_file() && program.is_file() => {
+            Some((program, home)) if !installed.is_file() || self.avoided_sbcl.is_some() => {
                 self.sbcl = program;
                 self.sbcl_home = Some(home);
             }
@@ -103,6 +108,7 @@ impl SessionConfig {
             racket: find_racket(),
             sbcl_home: None,
             bundled_sbcl: None,
+            avoided_sbcl: None,
             resources: resources.into(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             cache_dir: default_cache_dir(),
@@ -197,6 +203,32 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// SBCL versions that break ZParen, and how.
+const BROKEN_SBCL: [(&str, &str); 1] = [("2.7.0", "stepping through code can loop forever")];
+
+/// What is wrong with an SBCL that says it is `version`. A distribution adds its
+/// name, as in 2.7.0.debian. A number there is a later development version.
+fn broken_sbcl(version: &str) -> Option<&'static str> {
+    BROKEN_SBCL.iter().find_map(|(broken, why)| {
+        let rest = version.strip_prefix(broken)?;
+        let same = rest.is_empty() || rest.strip_prefix('.').is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_digit()));
+        same.then_some(*why)
+    })
+}
+
+fn sbcl_version(program: &Path) -> Option<String> {
+    let out = std::process::Command::new(program).arg("--version").output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().strip_prefix("SBCL ")?.to_string())
+}
+
+/// Why to run the `bundled` SBCL in place of the `installed` one, if there is a reason to.
+fn avoid(installed: &Path, bundled: &Path) -> Option<String> {
+    let version = sbcl_version(installed)?;
+    let why = broken_sbcl(&version)?;
+    let ours = sbcl_version(bundled).filter(|v| broken_sbcl(v).is_none())?;
+    Some(format!("In SBCL {version} ({}), {why}, so ZParen uses its own SBCL {ours}.", installed.display()))
 }
 
 /// GUI apps on macOS start with a minimal PATH, so look in the usual places.
@@ -489,7 +521,7 @@ where
 }
 
 /// Returns a cached core with Swank preloaded, building it on first use.
-/// The cache key covers the SBCL version and every bundled Lisp file, so an
+/// The cache key covers the SBCL build and every bundled Lisp file, so an
 /// upgrade of either rebuilds. Builds write to a temp file and rename it, so
 /// concurrent starts never load a half-written core.
 pub async fn ensure_core(cfg: &SessionConfig) -> Result<PathBuf, StartError> {
@@ -527,9 +559,17 @@ pub async fn ensure_core(cfg: &SessionConfig) -> Result<PathBuf, StartError> {
 /// Where the core for this SBCL and these bundled Lisp files is cached, built or not.
 pub async fn core_path(cfg: &SessionConfig) -> Result<PathBuf, StartError> {
     let spawn_err = |source| StartError::Spawn { sbcl: cfg.sbcl.display().to_string(), source };
-    let version = cfg.sbcl_command().arg("--version").output().await.map_err(spawn_err)?;
+    let sbcl = cfg.sbcl_command()
+        .args(["--noinform", "--no-sysinit", "--no-userinit", "--non-interactive", "--eval"])
+        .arg("(format t \"~a~%~a\" (lisp-implementation-version) (sb-ext:native-namestring sb-ext:*core-pathname*))")
+        .output()
+        .await
+        .map_err(spawn_err)?;
+    let said = String::from_utf8_lossy(&sbcl.stdout);
+    let (version, own_core) = said.split_once('\n').unwrap_or((&said, ""));
     let mut key = Fnv::default();
-    key.write(&version.stdout);
+    key.write(version.as_bytes());
+    key.write(&core_header(Path::new(own_core)));
     for dir in ["lisp", "swank", "swank/swank", "swank/contrib"] {
         let mut files: Vec<_> = std::fs::read_dir(cfg.resources.join(dir))
             .map_err(spawn_err)?
@@ -543,6 +583,17 @@ pub async fn core_path(cfg: &SessionConfig) -> Result<PathBuf, StartError> {
         }
     }
     Ok(cfg.cache_dir.join(format!("zparen-{:016x}.core", key.0)))
+}
+
+/// The start of an SBCL core, which holds the ID of the build that made it. SBCL
+/// refuses a core from another build, even one of the same version.
+fn core_header(core: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if let Ok(f) = std::fs::File::open(core) {
+        let _ = f.take(512).read_to_end(&mut head);
+    }
+    head
 }
 
 /// Deletes all but the `keep` newest cores. Each is about 40 MB, and every
@@ -619,6 +670,57 @@ pub fn use_macos_ca_bundle(cmd: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_bundled_sbcl_stands_in_for_a_broken_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("zparen-broken-{}", std::process::id()));
+        let sbcl = |name: &str, version: &str| {
+            let program = dir.join(name).join("bin/sbcl");
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, format!("#!/bin/sh\necho 'SBCL {version}'\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            program
+        };
+        let (good, bad) = (sbcl("good", "2.6.11"), sbcl("bad", "2.7.0.debian"));
+        let resolved = |installed: &Path, bundle: &str| {
+            let cfg = SessionConfig { sbcl: installed.to_path_buf(), ..SessionConfig::new(&dir) }.with_bundled_sbcl(&dir.join(bundle));
+            (cfg.sbcl, cfg.sbcl_home, cfg.avoided_sbcl)
+        };
+        let (program, home, why) = resolved(&bad, "good");
+        assert_eq!((program, home), (good.clone(), Some(dir.join("good/lib/sbcl"))));
+        let why = why.expect("a reason");
+        assert!(why.contains("SBCL 2.7.0.debian") && why.contains("its own SBCL 2.6.11"), "{why}");
+        assert_eq!(resolved(&good, "bad"), (good.clone(), None, None), "a working SBCL that is installed comes first");
+        assert_eq!(resolved(&bad, "bad"), (bad.clone(), None, None), "another broken one is no better");
+        assert_eq!(resolved(&bad, "none"), (bad.clone(), None, None), "with nothing bundled, the installed one runs");
+        assert!(broken_sbcl("2.7.0.12-abc").is_none() && broken_sbcl("2.7.01").is_none() && broken_sbcl("2.7.1").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_builds_of_one_sbcl_version_do_not_share_a_core() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("zparen-builds-{}", std::process::id()));
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
+        let mut cores = Vec::new();
+        for build in ["one", "two"] {
+            let home = dir.join(build);
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("sbcl.core"), format!("LCBS build {build}")).unwrap();
+            let program = home.join("sbcl");
+            std::fs::write(&program, format!("#!/bin/sh\nprintf '2.6.11\\n%s' '{}'\n", home.join("sbcl.core").display())).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cfg = SessionConfig { sbcl: program, ..SessionConfig::new(&resources) };
+            let core = core_path(&cfg).await.unwrap();
+            assert_eq!(core, core_path(&cfg).await.unwrap(), "the same build finds its core again");
+            cores.push(core);
+        }
+        assert_ne!(cores[0], cores[1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn zenlisp_folders_are_copied_once_and_kept() {

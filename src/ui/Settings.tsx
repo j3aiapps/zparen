@@ -349,6 +349,7 @@ function Lisp() {
   const [saved, setSaved] = useState<LispOptions | null>(null);
   const [draft, setDraft] = useState<LispOptions | null>(null);
   const [found, setFound] = useState<Record<Program, string | null>>({ sbcl: null, chez: null, racket: null });
+  const [sbclNote, setSbclNote] = useState<string | null>(null);
   const ready = useStore((s) => s.status.session.state !== "starting");
   const image = useStore((s) => hasFeature("image", s));
 
@@ -358,6 +359,7 @@ function Lisp() {
     setSaved(r.options);
     setDraft((d) => d ?? r.options);
     setFound({ sbcl: r.sbcl, chez: r.chez, racket: r.racket });
+    setSbclNote(r.sbclNote);
   };
   useEffect(() => void load(), []);
   if (!draft || !saved) return <div className="setting-hint">Loading…</div>;
@@ -369,7 +371,7 @@ function Lisp() {
   };
   const changed = JSON.stringify(saved) !== JSON.stringify(draft);
   const programRow = ({ key, label, install }: (typeof PROGRAMS)[number]) => (
-    <Row key={key} label={label} hint={found[key] ? `Using ${found[key]}.` : `No ${key} found. Install it with ${install}, or choose the program.`}>
+    <Row key={key} label={label} hint={key === "sbcl" && sbclNote ? `${sbclNote} To use the installed one, choose it here.` : found[key] ? `Using ${found[key]}.` : `No ${key} found. Install it with ${install}, or choose the program.`}>
       <div className="path-input">
         <input
           aria-label={`${label} program`}

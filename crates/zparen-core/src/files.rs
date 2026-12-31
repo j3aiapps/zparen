@@ -28,7 +28,8 @@ pub fn watch(root: &Path, on_change: impl Fn(Vec<String>) + Send + 'static) -> n
         _ => p,
     };
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(e) = event {
+        // Linux also tells of a file or folder that is only opened. ZParen's own reading would then count as a change.
+        if let Ok(e) = event && !e.kind.is_access() {
             for p in e.paths {
                 let _ = tx.send(p);
             }
@@ -108,6 +109,24 @@ mod tests {
         assert!(d.join("src/renamed.lisp").is_file());
     }
 
+    #[tokio::test]
+    async fn the_watcher_tells_of_writes_and_not_of_reads() {
+        let d = tmp("reads");
+        let file = d.join("main.lisp");
+        std::fs::write(&file, "1").unwrap();
+        // The events of the files above may still come on a Mac.
+        tokio::time::sleep(SETTLE * 4).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _watcher = watch(&d, move |paths| tx.send(paths).unwrap()).unwrap();
+        while tokio::time::timeout(SETTLE * 8, rx.recv()).await.is_ok() {}
+        std::fs::read_dir(&d).unwrap().for_each(drop);
+        std::fs::read_to_string(&file).unwrap();
+        assert!(tokio::time::timeout(SETTLE * 8, rx.recv()).await.is_err(), "reading is no change");
+        std::fs::write(&file, "2").unwrap();
+        let told = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+        assert!(told.contains(&file.display().to_string()), "{told:?}");
+    }
+
     #[test]
     fn ignores_build_noise() {
         assert!(ignored(Path::new("/p/src/a.fasl")));
@@ -126,8 +145,12 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         std::fs::write(d.join("a.lisp"), "(+ 1 2)").unwrap();
         std::fs::write(d.join("a.fasl"), "x").unwrap();
-        let batch = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("event").unwrap();
-        assert!(batch.iter().any(|p| p.ends_with("a.lisp")), "{batch:?}");
-        assert!(!batch.iter().any(|p| p.ends_with(".fasl")), "{batch:?}");
+        // FSEvents can first report the folder's own creation, in a batch before the files'.
+        let mut seen = Vec::new();
+        while !seen.iter().any(|p: &String| p.ends_with("a.lisp")) {
+            let batch = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+            seen.extend(batch.unwrap_or_else(|_| panic!("no event for a.lisp: {seen:?}")).unwrap());
+        }
+        assert!(!seen.iter().any(|p| p.ends_with(".fasl")), "{seen:?}");
     }
 }

@@ -225,7 +225,8 @@ pub enum Response {
     /// The saved options, and the sbcl they find, if any.
     #[serde(rename_all = "camelCase")]
     /// The options and each program found with them, none when it is not there.
-    LispOptions { options: LispOptions, sbcl: Option<String>, chez: Option<String>, racket: Option<String> },
+    /// `sbclNote` says why the bundled SBCL runs in place of the installed one.
+    LispOptions { options: LispOptions, sbcl: Option<String>, sbcl_note: Option<String>, chez: Option<String>, racket: Option<String> },
     #[serde(rename_all = "camelCase")]
     Image { image: Option<ImageInfo> },
     /// None when the file is untracked or not in a repository.
@@ -428,6 +429,7 @@ impl Workbench {
         } else {
             cfg.sbcl = PathBuf::from(o.sbcl.trim());
             cfg.sbcl_home = None;
+            cfg.avoided_sbcl = None;
         }
         // Searched each time, so a program installed while ZParen runs is found.
         cfg.chez = if o.chez.trim().is_empty() { crate::session::find_chez() } else { PathBuf::from(o.chez.trim()) };
@@ -538,6 +540,10 @@ impl Workbench {
         };
         self.inner.lock().await.session = Some(session.clone());
         self.set_state(SessionState::Ready { pid: session.pid.unwrap_or_default(), version, image: cfg.core.is_some() }).await;
+        if let (Some(note), Runtime::Sbcl) = (&cfg.avoided_sbcl, cfg.runtime) {
+            let text = format!("{note} Settings can choose another.\n");
+            self.emit(AppEvent::Lisp { event: Event::Output { text, target: Some("inferior".into()) } });
+        }
         Ok(session)
     }
 
@@ -952,7 +958,7 @@ impl Workbench {
                 let options = self.options.lock().unwrap().clone();
                 let cfg = self.configured();
                 let found = |p: &Path| p.is_file().then(|| p.display().to_string());
-                Ok(Response::LispOptions { options, sbcl: found(&cfg.sbcl), chez: found(&cfg.chez), racket: found(&cfg.racket) })
+                Ok(Response::LispOptions { options, sbcl: found(&cfg.sbcl), sbcl_note: cfg.avoided_sbcl.clone(), chez: found(&cfg.chez), racket: found(&cfg.racket) })
             }
             Request::SetLispOptions { options } => {
                 std::fs::create_dir_all(&self.config.data_dir).map_err(|e| e.to_string())?;

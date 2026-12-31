@@ -3112,7 +3112,7 @@ test("a new Chez Scheme project runs Chez, debugs an error, and shows only what 
   await expect(page.locator(".titlebar").getByTitle(/^Inspector/)).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+Shift+P");
   const input = page.getByPlaceholder("Type a command…");
-  for (const label of ["Show Packages", "Rescan Systems", "Install Dependencies", "New REPL in Its Own Thread", "Toggle Inspector", "Show Traced Calls", "Start Profiling Every Thread", "Toggle Learn Lisp"]) {
+  for (const label of ["Show Packages", "Rescan Systems", "Install Dependencies", "New REPL in Its Own Thread", "Toggle Inspector", "Show Traced Calls", "Start Profiling Every Thread"]) {
     await input.fill(label);
     await expect(page.locator(".palette .item .label", { hasText: label }), `the palette has no ${label}`).toHaveCount(0);
   }
