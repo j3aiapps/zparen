@@ -179,6 +179,19 @@ async fn summary(c: &zparen_core::swank::Connection, thread: zparen_core::swank:
 }
 
 #[tokio::test]
+async fn asking_about_a_frame_after_the_debugger_closed_opens_no_other() {
+    let s = start().await;
+    let c = &s.conn;
+    let thread = zparen_core::swank::Thread::Repl;
+    let Reply::Locals { items } = Op::FrameLocals { thread, frame: 0 }.run(c).await.unwrap() else { panic!() };
+    assert!(items.is_empty());
+    let Reply::Frames { items } = Op::Backtrace { thread, start: 0, end: 10 }.run(c).await.unwrap() else { panic!() };
+    assert!(items.is_empty());
+    let Reply::Location { location } = Op::FrameSource { thread, frame: 0 }.run(c).await.unwrap() else { panic!() };
+    assert!(location.is_none());
+}
+
+#[tokio::test]
 async fn the_debugger_in_plain_words() {
     let s = start().await;
     let c = &s.conn;

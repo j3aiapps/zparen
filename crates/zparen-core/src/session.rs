@@ -72,10 +72,15 @@ impl SessionConfig {
     /// an installed SBCL first, then the bundled one. `$ZPAREN_SBCL` is used
     /// whatever its version.
     pub fn resolve_sbcl(&mut self) {
+        self.choose_sbcl(std::env::var_os("ZPAREN_SBCL").is_some());
+    }
+
+    /// `forced`: the user named the installed SBCL, so a broken version runs too.
+    fn choose_sbcl(&mut self, forced: bool) {
         let installed = if self.sbcl.is_file() && self.sbcl_home.is_none() { self.sbcl.clone() } else { find_sbcl() };
         let bundled = self.bundled_sbcl.as_ref().map(|d| (d.join("bin/sbcl"), d.join("lib/sbcl"))).filter(|(program, _)| program.is_file());
         self.avoided_sbcl = match &bundled {
-            Some((program, _)) if installed.is_file() && std::env::var_os("ZPAREN_SBCL").is_none() => avoid(&installed, program),
+            Some((program, _)) if installed.is_file() && !forced => avoid(&installed, program),
             _ => None,
         };
         match bundled {
@@ -684,10 +689,13 @@ mod tests {
             program
         };
         let (good, bad) = (sbcl("good", "2.6.11"), sbcl("bad", "2.7.0.debian"));
-        let resolved = |installed: &Path, bundle: &str| {
-            let cfg = SessionConfig { sbcl: installed.to_path_buf(), ..SessionConfig::new(&dir) }.with_bundled_sbcl(&dir.join(bundle));
+        let choose = |installed: &Path, bundle: &str, forced: bool| {
+            let bundled_sbcl = Some(dir.join(bundle));
+            let mut cfg = SessionConfig { sbcl: installed.to_path_buf(), bundled_sbcl, ..SessionConfig::new(&dir) };
+            cfg.choose_sbcl(forced);
             (cfg.sbcl, cfg.sbcl_home, cfg.avoided_sbcl)
         };
+        let resolved = |installed: &Path, bundle: &str| choose(installed, bundle, false);
         let (program, home, why) = resolved(&bad, "good");
         assert_eq!((program, home), (good.clone(), Some(dir.join("good/lib/sbcl"))));
         let why = why.expect("a reason");
@@ -695,6 +703,7 @@ mod tests {
         assert_eq!(resolved(&good, "bad"), (good.clone(), None, None), "a working SBCL that is installed comes first");
         assert_eq!(resolved(&bad, "bad"), (bad.clone(), None, None), "another broken one is no better");
         assert_eq!(resolved(&bad, "none"), (bad.clone(), None, None), "with nothing bundled, the installed one runs");
+        assert_eq!(choose(&bad, "good", true), (bad.clone(), None, None), "$ZPAREN_SBCL is used whatever its version");
         assert!(broken_sbcl("2.7.0.12-abc").is_none() && broken_sbcl("2.7.01").is_none() && broken_sbcl("2.7.1").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
