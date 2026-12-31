@@ -279,6 +279,11 @@ async fn compiled_files_load_and_stop_at_breakpoints() {
     let clear = format!("(zparen::set-breakpoints {path:?} nil)");
     assert_eq!(value(eval(&clear).run(&s.conn).await.unwrap()), "NIL");
     assert_eq!(value(eval("(bp-target 3)").run(&s.conn).await.unwrap()), "4", "cleared breakpoints no longer stop");
+
+    assert_eq!(value(eval(&set).run(&s.conn).await.unwrap()), format!("({from})"));
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(value(eval(&clear).run(&s.conn).await.unwrap()), "NIL", "a file that is gone loses its breakpoints");
+    assert_eq!(value(eval("(bp-target 3)").run(&s.conn).await.unwrap()), "4");
     s.stop().await;
 }
 

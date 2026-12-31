@@ -99,18 +99,23 @@ defines no system yet."
       (asdf:load-asd asd)
       (setf (gethash (namestring asd) *asd-texts*) text))))
 
+(defvar *systems-lock* (sb-thread:make-mutex :name "zparen systems")
+  "Held while PROJECT-SYSTEMS reads .asd files. Each request has its own thread,
+and ASDF's tables are not made for two.")
+
 (defun project-systems (root)
   "Systems defined by the .asd files under ROOT, excluding dependency caches.
 An .asd is read again only when its text changed: reading it redefines its
 systems, and ASDF then forgets they were loaded. Its text is compared, not its
 date, which has a resolution of a second."
-  (loop for asd in (asd-files root)
-        do (handler-case (asd-current asd)
-             (error (e) (format *error-output* "~&; could not load ~a: ~a~%" asd e)))
-        append (loop for name in (asdf:registered-systems)
-                     for system = (asdf:registered-system name)
-                     when (and system (equal (asdf:system-source-file system) asd))
-                       collect (system-info system))))
+  (sb-thread:with-recursive-lock (*systems-lock*)
+    (loop for asd in (asd-files root)
+          do (handler-case (asd-current asd)
+               (error (e) (format *error-output* "~&; could not load ~a: ~a~%" asd e)))
+          append (loop for name in (asdf:registered-systems)
+                       for system = (asdf:registered-system name)
+                       when (and system (equal (asdf:system-source-file system) asd))
+                         collect (system-info system)))))
 
 (defun ocicl-pins (root)
   "The versions ROOT's ocicl.csv pins, as (NAME VERSION DIRECTORY) lists. Each
@@ -162,11 +167,27 @@ in ROOT's ocicl.csv, a Quicklisp release, a system ASDF knows, or missing."
                   (t (list :name name :version "" :source "missing" :installed nil :loaded nil)))))))
 
 (defun load-system (name)
-  "Loads NAME, fetching missing dependencies through Quicklisp when present."
-  (let ((ql (find-package "QL")))
-    (if ql
-        (funcall (find-symbol "QUICKLOAD" ql) name)
-        (asdf:load-system name))
+  "Loads NAME, fetching missing dependencies through Quicklisp when present.
+PROJECT-SYSTEMS must not read its .asd again after this, or ASDF would forget
+the load. So a changed .asd is read before, and a new one is noted after."
+  (flet ((asd ()
+           (let* ((system (asdf:registered-system name))
+                  (asd (and system (asdf:system-source-file system))))
+             (and asd (probe-file asd) asd)))
+         (noted (asd) (gethash (namestring asd) *asd-texts*)))
+    (sb-thread:with-recursive-lock (*systems-lock*)
+      (let ((asd (asd)))
+        (when (and asd (noted asd)) (asd-current asd))))
+    (let ((ql (find-package "QL")))
+      (if ql
+          (funcall (find-symbol "QUICKLOAD" ql) name)
+          (asdf:load-system name)))
+    (sb-thread:with-recursive-lock (*systems-lock*)
+      (let ((asd (asd)))
+        (unless (or (null asd) (noted asd))
+          ;; A dependency's .asd may be in another encoding.
+          (let ((text (ignore-errors (uiop:read-file-string asd))))
+            (when text (setf (gethash (namestring asd) *asd-texts*) text))))))
     (system-info (asdf:find-system name))))
 
 (defun end-thread (id)
