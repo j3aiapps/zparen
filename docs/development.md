@@ -48,7 +48,9 @@ libraries of the system that built it, so it runs only where glibc is at least
 as new as there. Releases build on Ubuntu 24.04 for that reason. On arm64 Linux nothing is bundled,
 and the app uses the installed SBCL. `.github/workflows/linux.yml` runs the
 Rust core's and `zparen-dev`'s tests on Linux, and the TypeScript tests, for
-each pull request. On Linux, ZParen keeps its data in `~/.local/share/zparen`
+each pull request. The core's tests run on the newest SBCL, on the oldest that
+ZParen supports, and on the one the Mac app bundles. A version that breaks ZParen
+goes in `BROKEN_SBCL` in `crates/zparen-core/src/session.rs`. On Linux, ZParen keeps its data in `~/.local/share/zparen`
 and its cache in `~/.cache/zparen`, or under `$XDG_DATA_HOME` and
 `$XDG_CACHE_HOME`.
 
@@ -97,7 +99,10 @@ notarized, and its notes say how to open it the first time.
 
 `scripts/release.sh` builds `ZParen.app` and its disk image, signs both with
 a Developer ID, and checks the signatures. The app carries a copy of the
-installed SBCL (`scripts/bundle-sbcl.sh`), so it runs on Macs without SBCL. That
+installed SBCL (`scripts/bundle-sbcl.sh`), so it runs on Macs without SBCL. The
+release on GitHub bundles the version that `scripts/build-sbcl.sh` builds. To
+bundle that one here too, run `scripts/build-sbcl.sh PREFIX` and set
+`ZPAREN_SBCL_PREFIX` to the same folder. That
 copy is signed with the hardened runtime and the entitlements SBCL needs to
 compile code.
 

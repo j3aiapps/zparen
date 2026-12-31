@@ -46,7 +46,12 @@ if [ "$(uname -s)" = Linux ]; then
   exit 0
 fi
 
-prefix=$(brew --prefix sbcl 2>/dev/null || true)
+# ZPAREN_SBCL_PREFIX bundles another SBCL than Homebrew's, such as the one scripts/build-sbcl.sh builds.
+prefix=${ZPAREN_SBCL_PREFIX:-$(brew --prefix sbcl 2>/dev/null || true)}
+if [ -n "${ZPAREN_SBCL_PREFIX:-}" ] && [ ! -d "$prefix" ]; then
+  echo "bundle-sbcl: no SBCL in $prefix" >&2
+  exit 1
+fi
 if [ -z "$prefix" ] || [ ! -d "$prefix" ]; then
   echo "bundle-sbcl: no Homebrew SBCL; the app will use the SBCL it finds when it runs" >&2
   rm -rf "$out" && mkdir -p "$out"
@@ -55,14 +60,19 @@ fi
 cellar=$(cd "$prefix" && pwd -P)
 # ZPAREN_SIGN_IDENTITY signs the bundle for distribution; without it, an ad hoc signature runs locally.
 identity=${ZPAREN_SIGN_IDENTITY:--}
+# Homebrew's bin/sbcl is a script that starts the one in libexec.
+exe="$cellar/libexec/bin/sbcl"
+[ -f "$exe" ] || exe="$cellar/bin/sbcl"
 stamp="$(basename "$cellar") signed:$identity"
+# Homebrew's folder is named for its version. Another folder may hold a new build under the same name.
+[ -z "${ZPAREN_SBCL_PREFIX:-}" ] || stamp="$(shasum -a 256 "$exe" | cut -d' ' -f1) $stamp"
 if [ -f "$out/VERSION" ] && [ "$(cat "$out/VERSION")" = "$stamp" ]; then
   exit 0
 fi
 
 rm -rf "$out"
 mkdir -p "$out/bin" "$out/lib"
-cp "$cellar/libexec/bin/sbcl" "$out/bin/sbcl"
+cp "$exe" "$out/bin/sbcl"
 cp -R "$cellar/lib/sbcl" "$out/lib/sbcl"
 rm -f "$out/lib/sbcl/sbclrc"
 # Homebrew's files are read-only, and signing the app needs to clear their attributes.

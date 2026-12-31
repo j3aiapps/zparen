@@ -41,7 +41,7 @@ test("a course: start a lesson, check, pass, finish, and the next lesson arrives
   await fresh(page);
 
   await page.getByRole("button", { name: "Learn Lisp…" }).click();
-  await expect(page.getByRole("radio", { name: "Lisp course" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("radio", { name: "Course", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByPlaceholder("my-app")).toHaveValue("learn-lisp");
   await page.getByPlaceholder("/Users/you/projects").fill(parent);
   await shots(page, "learn-01-new-course");

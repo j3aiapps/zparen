@@ -12,7 +12,9 @@ open it, and drag ZParen to Applications.
 - Releases are signed with a Developer ID and notarized by Apple, so they open
   with a double-click.
 - Releases carry their own SBCL. When `sbcl` is installed, for example with
-  Homebrew, ZParen uses that one instead.
+  Homebrew, ZParen uses that one instead. It must be SBCL 2.6.9 or later.
+  Stepping can loop forever in SBCL 2.7.0, so ZParen uses its own SBCL when
+  2.7.0 is installed, unless you choose 2.7.0 in Settings.
 - ZParen checks for a newer release when it starts, and from ZParen ▸ Check
   for Updates…. It installs the update and restarts when you agree.
 

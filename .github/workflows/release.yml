@@ -37,7 +37,14 @@ jobs:
         run: rustup toolchain install 1.96.1 --profile minimal && rustup default 1.96.1
       - name: SBCL and Quicklisp
         run: |
-          brew install sbcl
+          # Homebrew's SBCL is whatever is newest. It only compiles the one the app
+          # is tested with and bundles.
+          brew install sbcl zstd
+          scripts/build-sbcl.sh "$RUNNER_TEMP/sbcl-pinned"
+          export PATH="$RUNNER_TEMP/sbcl-pinned/bin:$PATH"
+          echo "$RUNNER_TEMP/sbcl-pinned/bin" >> "$GITHUB_PATH"
+          echo "ZPAREN_SBCL=$RUNNER_TEMP/sbcl-pinned/bin/sbcl" >> "$GITHUB_ENV"
+          echo "ZPAREN_SBCL_PREFIX=$RUNNER_TEMP/sbcl-pinned" >> "$GITHUB_ENV"
           curl -fsSLO https://beta.quicklisp.org/quicklisp.lisp
           # Tests load Quicklisp in parallel, and its first use compiles and downloads
           # into one shared folder, so that happens once here.

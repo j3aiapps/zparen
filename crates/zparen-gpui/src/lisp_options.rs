@@ -71,6 +71,8 @@ pub struct LispOptionsPage {
     options: Option<LispOptions>,
     /// The programs that ZParen starts now, as in [`PROGRAMS`].
     found: [Option<String>; 3],
+    /// Why the bundled SBCL runs in place of the installed one.
+    sbcl_note: Option<String>,
     /// Paths as typed. Empty looks in the usual places.
     boxes: [Entity<InputState>; 3],
     error: Option<SharedString>,
@@ -114,6 +116,7 @@ impl LispOptionsPage {
         Self {
             options: None,
             found: [None, None, None],
+            sbcl_note: None,
             boxes,
             error: None,
             saving: None,
@@ -126,10 +129,12 @@ impl LispOptionsPage {
             Ok(Response::LispOptions {
                 options,
                 sbcl,
+                sbcl_note,
                 chez,
                 racket,
             }) => {
                 self.options.get_or_insert(options);
+                self.sbcl_note = sbcl_note;
                 self.found = [sbcl, chez, racket];
             }
             Ok(_) => {}
@@ -202,7 +207,12 @@ impl LispOptionsPage {
 
 fn program_item(page: &Entity<LispOptionsPage>, program: Program, cx: &App) -> SettingItem {
     let found = page.read(cx).found[program as usize].as_deref();
-    let about = program.about(found);
+    let about = match &page.read(cx).sbcl_note {
+        Some(note) if program == Program::Sbcl => {
+            format!("{note} To use the installed one, choose it here.")
+        }
+        _ => program.about(found),
+    };
     let page = page.clone();
     let field: SettingField<SharedString> = SettingField::render(move |_, _, cx| {
         let input = &page.read(cx).boxes[program as usize];

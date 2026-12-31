@@ -7,7 +7,38 @@ use zparen_core::swank::{Debugger, Event};
 
 async fn start() -> Session {
     let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
-    Session::start(&SessionConfig::new(resources)).await.expect("sbcl starts")
+    let s = Session::start(&SessionConfig::new(resources)).await.expect("sbcl starts");
+    close_forgotten_debuggers(&s);
+    s
+}
+
+/// Aborts a debugger that a test leaves open, so the request that opened it
+/// fails the test. The request waits forever otherwise, and so does the run.
+fn close_forgotten_debuggers(s: &Session) {
+    let conn = s.conn.clone();
+    let mut events = conn.subscribe();
+    tokio::spawn(async move {
+        let mut open: Vec<(Debugger, tokio::time::Instant)> = Vec::new();
+        loop {
+            let next = open.first().map(|(_, at)| *at + Duration::from_secs(20));
+            let event = tokio::select! {
+                e = events.recv() => e,
+                _ = async { tokio::time::sleep_until(next.unwrap()).await }, if next.is_some() => {
+                    let (d, _) = open.remove(0);
+                    eprintln!("nothing answered this debugger, so the test aborts it: {}\n{:#?}", d.condition, d.frames.iter().take(8).map(|f| &f.description).collect::<Vec<_>>());
+                    let conn = conn.clone();
+                    tokio::spawn(async move { Op::DebuggerTopLevel { thread: d.thread }.run(&conn).await });
+                    continue;
+                }
+            };
+            match event {
+                Ok(Event::Debug(d)) => open.push((d, tokio::time::Instant::now())),
+                Ok(Event::DebugReturn { thread, level, .. }) => open.retain(|(d, _)| d.thread != thread || d.level != level),
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 async fn next_debugger(events: &mut Receiver<Event>) -> Debugger {
@@ -145,6 +176,19 @@ async fn live_repair_by_restarting_a_frame() {
 async fn summary(c: &zparen_core::swank::Connection, thread: zparen_core::swank::Thread) -> serde_json::Value {
     let Reply::Text { text } = Op::DebuggerSummary { thread, root: None }.run(c).await.unwrap() else { panic!() };
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+#[tokio::test]
+async fn asking_about_a_frame_after_the_debugger_closed_opens_no_other() {
+    let s = start().await;
+    let c = &s.conn;
+    let thread = zparen_core::swank::Thread::Repl;
+    let Reply::Locals { items } = Op::FrameLocals { thread, frame: 0 }.run(c).await.unwrap() else { panic!() };
+    assert!(items.is_empty());
+    let Reply::Frames { items } = Op::Backtrace { thread, start: 0, end: 10 }.run(c).await.unwrap() else { panic!() };
+    assert!(items.is_empty());
+    let Reply::Location { location } = Op::FrameSource { thread, frame: 0 }.run(c).await.unwrap() else { panic!() };
+    assert!(location.is_none());
 }
 
 #[tokio::test]

@@ -145,8 +145,12 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         std::fs::write(d.join("a.lisp"), "(+ 1 2)").unwrap();
         std::fs::write(d.join("a.fasl"), "x").unwrap();
-        let batch = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("event").unwrap();
-        assert!(batch.iter().any(|p| p.ends_with("a.lisp")), "{batch:?}");
-        assert!(!batch.iter().any(|p| p.ends_with(".fasl")), "{batch:?}");
+        // FSEvents can first report the folder's own creation, in a batch before the files'.
+        let mut seen = Vec::new();
+        while !seen.iter().any(|p: &String| p.ends_with("a.lisp")) {
+            let batch = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+            seen.extend(batch.unwrap_or_else(|_| panic!("no event for a.lisp: {seen:?}")).unwrap());
+        }
+        assert!(!seen.iter().any(|p| p.ends_with(".fasl")), "{seen:?}");
     }
 }

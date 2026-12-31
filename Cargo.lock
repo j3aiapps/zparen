@@ -12074,7 +12074,7 @@ dependencies = [
 
 [[package]]
 name = "zparen"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "objc2 0.6.5",
  "serde",

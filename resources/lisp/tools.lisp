@@ -115,7 +115,8 @@ counting samples."
 The form is compiled first, so the profile shows running it, not compiling it;
 its function is named in this package, which profiles leave out."
   (let* ((form (swank::from-string string))
-         (fun (compile nil `(sb-int:named-lambda profiled-form () ,form)))
+         ;; From SBCL 2.7.0 on, COMPILE takes only a LAMBDA.
+         (fun (funcall (compile nil `(lambda () (sb-int:named-lambda profiled-form () ,form)))))
          (start (get-internal-real-time))
          values)
     (start-profiling :mode mode :threads (list sb-thread:*current-thread*))
