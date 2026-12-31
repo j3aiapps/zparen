@@ -386,6 +386,14 @@ and the code that evaluates input."
 (defun in-debugger-p ()
   (and (plusp swank::*sldb-level*) (boundp 'swank/sbcl::*sldb-stack-top*) swank::*swank-debugger-condition*))
 
+;; The panel can ask about a frame just as Continue leaves it. Swank would open a
+;; debugger of its own then, so the answer is NIL.
+(dolist (name '(swank:backtrace swank:frame-locals-and-catch-tags swank:frame-source-location))
+  (let ((ask (fdefinition name)))
+    (setf (fdefinition name)
+          (lambda (&rest arguments)
+            (when (boundp 'swank/sbcl::*sldb-stack-top*) (apply ask arguments))))))
+
 (defun debugger-summary (root)
   "The open debugger in plain words, as JSON: the headline, the restarts, and
 the first frames with whose code each runs. ROOT is the project's folder. JSON

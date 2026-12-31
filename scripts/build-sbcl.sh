@@ -33,4 +33,13 @@ if ! sh make.sh --prefix="$prefix" --with-sb-core-compression --with-sb-ldb --wi
   exit 1
 fi
 cp COPYING "$prefix/COPYING"
+# The source, where go to definition looks for it, as Homebrew's SBCL has it.
+# bundle-sbcl.sh leaves it and sbclrc out of the app.
+mkdir -p "$prefix/share/sbcl"
+cp -R src contrib "$prefix/share/sbcl/"
+cat > "$prefix/lib/sbcl/sbclrc" <<EOF
+(setf (logical-pathname-translations "SYS")
+  '(("SYS:SRC;**;*.*.*" #p"$prefix/share/sbcl/src/**/*.*")
+    ("SYS:CONTRIB;**;*.*.*" #p"$prefix/share/sbcl/contrib/**/*.*")))
+EOF
 "$prefix/bin/sbcl" --version
