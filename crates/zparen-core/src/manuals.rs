@@ -72,6 +72,16 @@ pub(crate) async fn get(url: &str) -> Option<String> {
     Some(text)
 }
 
+/// A page of a manual. One that is not in UTF-8 is in Latin-1.
+pub async fn page(url: &str) -> Option<String> {
+    let response = client().get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?.to_vec();
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()))
+}
+
 async fn index(state: &tokio::sync::Mutex<State>, url: &str, parse: fn(&str) -> Index) -> Option<Arc<Index>> {
     let mut state = state.lock().await;
     match &*state {
