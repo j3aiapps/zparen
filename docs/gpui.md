@@ -184,6 +184,8 @@ assistant use the stand-ins in `e2e/`, which need Node. A test that fails leaves
 
     cargo test -p zparen-gpui --features driver --test window -- --test-threads=4
 
+On Linux, use one thread. There a window that opens takes the focus from the others, and their name boxes close.
+
 A test finds an element by its role and its name. An element of our own needs `.role(…)`, `.aria_label(…)` and
 `.test_support()` for that; the first two also name it for VoiceOver. A test presses keys one at a time, because the driver
 sends the keys of one command in one update of the window, and the editor's changes arrive only after it.

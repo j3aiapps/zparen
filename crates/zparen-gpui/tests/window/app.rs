@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
@@ -118,7 +119,21 @@ impl App {
         Self::open(name, &[], settings)
     }
 
+    /// The first app runs alone. Two Lisps that compile the same files into an empty cache at
+    /// once delete each other's files, and one of them then does not start.
     pub fn start(start: Start) -> Self {
+        static CACHE: OnceLock<()> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            drop(Self::launch(Start {
+                name: "first",
+                files: &[("main.lisp", ";; empty\n")],
+                ..Start::default()
+            }));
+        });
+        Self::launch(start)
+    }
+
+    fn launch(start: Start) -> Self {
         let project = Folder::new("demo");
         for (file, text) in start.files {
             project.write(file, text);
@@ -440,10 +455,14 @@ impl Drop for App {
             let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("window");
             std::fs::create_dir_all(&folder).ok();
             let picture = folder.join(format!("{}.png", self.name));
-            if self
-                .send(&format!("screenshot {}", picture.display()))
-                .is_ok()
-            {
+            let taken = self.send(&format!("screenshot {}", picture.display()));
+            // On Linux the driver cannot, so ImageMagick takes a picture of the screen.
+            let taken = taken.is_ok() || {
+                let mut import = Command::new("import");
+                import.args(["-window", "root"]).arg(&picture);
+                import.status().is_ok_and(|done| done.success())
+            };
+            if taken {
                 eprintln!("The window: {}", picture.display());
             }
             eprintln!("The app said:\n{}", self.data.read("stderr.txt"));
