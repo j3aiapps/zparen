@@ -60,6 +60,8 @@ signature. The version comes from `crates/zparen-gpui/Cargo.toml`. `scripts/sign
   commands and save hooks. An answer from Lisp is a list of effects: `edited` makes the edits on a copy of the text.
 - `debugger.rs` is the debugger panel. `summary.rs` reads the error summary for it, as `src/ui/debuggerSummary.ts` does.
 - `workspace/right.rs` is the column at the right. It shows one view at a time, with a tab for each one opened.
+- `question.rs` draws the questions of `window.prompt` in the theme's colors, on Linux and with the `driver` feature.
+  The Mac app uses the dialogs of macOS.
 - `workspace/panel_window.rs` shows that column in a window of its own. `native_window.rs` moves that window with the
   main one, on macOS only. The panel's window passes commands on to the main window: those of the menus, of the list of
   shortcuts, and of the keys that work anywhere. A command that is in none of these does nothing there.

@@ -28,21 +28,49 @@ fn the_tree_makes_files_and_follows_the_disk() {
     });
 }
 
-const SAVE_ALL: usize = 0;
-const CANCEL: usize = 2;
-
 #[test]
 fn quit_asks_about_unsaved_files() {
     let mut app = App::open("quit", FILES, json!({}));
     app.go_to("main.lisp");
     app.write(";; new\n");
     app.key(with_mod!("q"));
-    app.answer(CANCEL);
+    app.answer("Cancel");
     assert!(app.text("main.lisp source").starts_with(";; new"));
     app.key(with_mod!("q"));
-    app.answer(SAVE_ALL);
+    app.answer("Save All");
     app.ends();
     assert!(app.project.read("main.lisp").starts_with(";; new"));
+}
+
+#[test]
+fn keys_answer_a_question() {
+    let mut app = App::open("question", FILES, json!({}));
+    app.go_to("main.lisp");
+    app.write(";; new\n");
+    let asks = "role:button label:\"Save All\" within=question";
+    app.key(with_mod!("q"));
+    app.until("it asks", |app| app.shows(asks));
+    // The question has the keys and the mouse to itself.
+    app.write("x");
+    app.does("click 600 200");
+    app.key(with_mod!("q"));
+    assert!(app.shows(asks));
+    app.key("escape");
+    app.until("the question goes", |app| !app.shows(asks));
+    app.write(";; more\n");
+    let source = app.text("main.lisp source");
+    assert!(source.starts_with(";; new\n;; more\n"), "{source}");
+    // Cancel is the last of the three answers, and Save All the first.
+    app.key(with_mod!("q"));
+    app.until("it asks", |app| app.shows(asks));
+    app.key("tab tab enter");
+    app.until("the question goes", |app| !app.shows(asks));
+    app.key(with_mod!("q"));
+    app.until("it asks", |app| app.shows(asks));
+    app.key("enter");
+    app.ends();
+    let saved = app.project.read("main.lisp");
+    assert!(saved.starts_with(";; new\n;; more\n"), "{saved}");
 }
 
 #[test]

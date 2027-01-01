@@ -300,16 +300,10 @@ impl App {
         }
     }
 
-    /// Clicks an answer of a question with three. GPUI draws these without labels.
-    pub fn answer(&mut self, nth: usize) {
-        self.does("wait 400");
-        self.does(&format!("click 600 {}", 400 + 23 * nth));
-    }
-
-    /// As `answer`, for a question with two answers.
-    pub fn answer_of_two(&mut self, nth: usize) {
-        self.does("wait 400");
-        self.does(&format!("click 600 {}", 411 + 23 * nth));
+    /// Clicks an answer of the question that shows.
+    #[track_caller]
+    pub fn answer(&mut self, label: &str) {
+        self.click(&format!("role:button label:{label:?} within=question"));
     }
 
     /// Puts text in at once, as pasting does.

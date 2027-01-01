@@ -48,7 +48,7 @@ fn a_profile_changes_how_lisp_starts_compiles_and_stops() {
     let mut app = App::open("profiles", &FILES, json!({}));
     let main = app.does("windows")["windows"][0]["id"].clone();
     app.use_profile("Default", "Fast");
-    app.answer_of_two(1);
+    app.answer("Later");
     app.use_profile("Fast · restart to apply", "Edit Profiles…");
 
     // A copy of one that comes with ZParen is the user's own to change.
@@ -97,7 +97,7 @@ fn a_profile_changes_how_lisp_starts_compiles_and_stops() {
 
     app.does(&format!("target {main}"));
     app.use_profile("Fast · restart to apply", "Strict");
-    app.answer_of_two(0);
+    app.answer("Restart Lisp");
     app.until("Lisp runs with it", |app| {
         app.shows("role:button label:\"Profile: Strict\"")
     });
@@ -114,7 +114,7 @@ fn a_profile_changes_how_lisp_starts_compiles_and_stops() {
     app.other_window();
     app.click("role:button label:\"Delete…\"");
     app.picture("delete");
-    app.answer_of_two(0);
+    app.answer("Delete");
     app.until("it is gone", |app| {
         app.shows("role:button label:\"Profile: Default\"")
     });
@@ -154,7 +154,7 @@ fn a_profile_changes_the_lisp() {
     });
     app.does(&format!("target {main}"));
     app.command("Use Profile: Default copy");
-    app.answer_of_two(0);
+    app.answer("Restart Lisp");
     app.until("ECL runs", |app| {
         app.transcript().contains("ECL ")
             && app.shows("role:button label:\"Profile: Default copy\"")

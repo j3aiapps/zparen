@@ -65,9 +65,7 @@ fn start(name: &'static str, program: &Path, feed: &str) -> App {
 /// Asks for updates, and takes the one that is offered.
 fn update(app: &mut App) {
     app.command("Check for Updates");
-    app.does("wait 1500");
-    // Install and Restart, the upper one of two buttons.
-    app.does("click 600 411");
+    app.answer("Install and Restart");
 }
 
 #[test]
@@ -78,9 +76,7 @@ fn an_update_takes_the_place_of_the_app() {
     app.go_to("main.lisp");
     app.write(";; not saved\n");
     update(&mut app);
-    // Save All, once the new version is here.
-    app.does("wait 1500");
-    app.answer(0);
+    app.answer("Save All");
     app.ends();
     let source = app.project.read("main.lisp");
     assert!(source.starts_with(";; not saved\n"), "{source}");

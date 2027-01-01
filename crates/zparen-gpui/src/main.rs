@@ -55,6 +55,8 @@ mod problems;
 mod profile;
 mod profiles_page;
 mod providers;
+#[cfg(any(feature = "driver", not(target_os = "macos")))]
+mod question;
 mod recent;
 mod rename;
 mod repl;
@@ -119,9 +121,9 @@ fn main() {
             history::init(&data_dir, cx);
             workspace::bind_keys(cx);
             app_menu::init(cx);
-            // The driver cannot answer the system's own dialogs.
-            #[cfg(feature = "driver")]
-            cx.set_prompt_builder(gpui_kit::fallback_prompt_renderer);
+            // The driver cannot answer the dialogs of macOS.
+            #[cfg(any(feature = "driver", not(target_os = "macos")))]
+            question::init(cx);
 
             let (bounds, display_id) = window_state::opening(cx);
             let options = WindowOptions {

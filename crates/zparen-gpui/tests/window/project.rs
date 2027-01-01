@@ -226,9 +226,7 @@ fn a_dependency_is_added_and_removed() {
             .contains(":depends-on (\"split-sequence\")")
     });
     app.click("role:button label:\"Remove split-sequence\"");
-    app.does("wait 400");
-    // Remove, the upper one of two buttons.
-    app.does("click 600 411");
+    app.answer("Remove");
     app.until("the system names it no more", |app| {
         !app.project.read("demo.asd").contains("split-sequence")
     });

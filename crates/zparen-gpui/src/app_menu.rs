@@ -187,7 +187,10 @@ fn to_main(cx: &mut App, action: impl Action) {
     cx.defer(move |cx| {
         let send = |_, window: &mut Window, cx: &mut App| {
             window.activate_window();
-            window.dispatch_action(Box::new(action), cx);
+            // A question there has the focus. The action would come back here without end.
+            if !window.has_active_prompt() {
+                window.dispatch_action(Box::new(action), cx);
+            }
         };
         main.update(cx, send).ok();
     });
