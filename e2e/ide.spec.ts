@@ -10,6 +10,17 @@ const shots = (page: Page, name: string) => page.screenshot({ path: `e2e/.result
 // Playwright's toHaveText collapses whitespace, so indentation checks read the exact text.
 const activeLineText = (page: Page) => page.locator(".editor-host .cm-activeLine").evaluate((el) => el.textContent ?? "");
 
+// A Lisp that hangs leaves no message, so a failed test records what each one's threads were doing.
+test.afterEach(({}, info) => {
+  if (info.status === info.expectedStatus || !MAC) return;
+  try {
+    for (const pid of execFileSync("pgrep", ["-x", "sbcl"], { encoding: "utf8" }).trim().split("\n"))
+      execFileSync("sample", [pid, "1", "-file", info.outputPath(`sbcl-${pid}.txt`)], { stdio: "ignore", timeout: 20_000 });
+  } catch {
+    // No Lisp runs, or it ended meanwhile.
+  }
+});
+
 async function fresh(page: Page) {
   await page.goto("/");
   const welcome = page.getByText("A live Common Lisp workbench on SBCL.");
