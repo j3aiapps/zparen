@@ -89,6 +89,9 @@ signature. The version comes from `crates/zparen-gpui/Cargo.toml`. `scripts/sign
   `scripts/bundle-clcs.sh` makes.
 - `settings.rs` keeps the settings on disk, `settings_window.rs` shows them, and `themes.rs` reads the themes.
 - `lisp_options.rs` has the part of Settings on the Lisp programs. The core keeps those options in `lisp-options.json`.
+- `lisp_profiles.rs` asks the core for the profiles and draws their menu in the title bar. `profiles_page.rs` is
+  their page in Settings. The core keeps them in `profiles.json`. `profile.rs` is the profiler, which is not
+  related.
 - `lambda.rs` shows `lambda` as λ: it hides the text and paints the sign over it.
 - `assets.rs` adds the icons that GPUI Kit does not have.
 - `nav.rs` finds the place a definition or a search result points to.

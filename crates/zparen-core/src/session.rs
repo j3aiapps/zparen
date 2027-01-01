@@ -1,6 +1,6 @@
 use crate::sexp::Sexp;
 use crate::swank::{Connection, Event, Thread};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -83,8 +83,43 @@ pub struct SessionConfig {
     pub dynamic_space_mb: Option<u32>,
     /// Compile development code at debug 3, so stepping and locals work.
     pub debug_code: bool,
+    /// The compiler levels a profile sets. `debug_code` holds a debug level of 3.
+    pub levels: Levels,
+    /// More arguments for the session's Lisp.
+    pub args: Vec<String>,
+    /// Environment variables for each Lisp that runs the project's code.
+    pub env: Vec<(String, String)>,
     /// A saved image to start from instead of ZParen's cached core.
     pub core: Option<PathBuf>,
+}
+
+/// The compiler's levels, 0 to 3. A level that is not set stays Lisp's own.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, TS, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct Levels {
+    pub debug: Option<u8>,
+    pub speed: Option<u8>,
+    pub safety: Option<u8>,
+}
+
+impl Levels {
+    fn set(&self) -> impl Iterator<Item = (&'static str, u8)> {
+        [("debug", self.debug), ("speed", self.speed), ("safety", self.safety)].into_iter().filter_map(|(name, n)| Some((name, n?)))
+    }
+
+    /// Such as `-speed2-safety0`; empty when no level is set.
+    pub fn key(&self) -> String {
+        self.set().map(|(name, n)| format!("-{name}{n}")).collect()
+    }
+
+    /// The optimization qualities to proclaim. Above speed 1 SBCL notes every
+    /// place it could not optimize, dependencies included. Speed 2 leaves most of those
+    /// notes to code that asks for speed 3 itself.
+    pub fn qualities(&self) -> String {
+        let quiet = (self.speed == Some(2)).then(|| "#+sbcl (sb-ext:inhibit-warnings 2)".to_string());
+        self.set().map(|(name, n)| format!("(cl:{name} {n})")).chain(quiet).collect::<Vec<_>>().join(" ")
+    }
 }
 
 impl SessionConfig {
@@ -123,6 +158,37 @@ impl SessionConfig {
         }
     }
 
+    /// The program of the Common Lisp this config runs.
+    pub fn program(&self) -> &Path {
+        match self.runtime {
+            Runtime::Ccl => &self.ccl,
+            Runtime::Ecl => &self.ecl,
+            _ => &self.sbcl,
+        }
+    }
+
+    fn environment(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.env.iter().map(|(name, value)| (name, value))
+    }
+
+    /// A command that runs this config's SBCL on the project's code, with the profile's environment.
+    pub fn project_command(&self) -> Command {
+        let mut cmd = self.sbcl_command();
+        cmd.envs(self.environment());
+        cmd
+    }
+
+    /// Names how a session compiles. Fasls and startup images made in another way are kept apart by it.
+    pub fn compile_key(&self) -> String {
+        let base = if self.debug_code { "debug" } else { "plain" };
+        format!("{base}{}", self.levels.key())
+    }
+
+    /// The arguments of `zparen::compile-as-session`.
+    pub fn compile_arguments(&self) -> String {
+        format!("{} '({}) {:?}", if self.debug_code { "cl:t" } else { "cl:nil" }, self.levels.qualities(), self.compile_key())
+    }
+
     /// A command that runs this config's SBCL.
     pub fn sbcl_command(&self) -> Command {
         let mut cmd = Command::new(&self.sbcl);
@@ -154,20 +220,22 @@ impl SessionConfig {
 
     /// A command that evaluates FORMS in a new Lisp of this config's kind and ends,
     /// with an error at the first form that signals one. With `helpers`, the Lisp has
-    /// ZParen's helpers, as a session does.
-    pub async fn script(&self, helpers: bool, forms: impl IntoIterator<Item = String>) -> Result<Command, StartError> {
+    /// ZParen's helpers, as a session does. ARGS are more arguments for the Lisp.
+    pub async fn script(&self, helpers: bool, args: &[String], forms: impl IntoIterator<Item = String>) -> Result<Command, StartError> {
         if self.runtime == Runtime::Sbcl {
-            let mut cmd = self.sbcl_command();
+            let mut cmd = self.project_command();
             if helpers {
                 cmd.arg("--core").arg(ensure_core(self).await?);
             }
-            cmd.args(["--noinform", "--non-interactive", "--no-userinit"]);
+            // SBCL takes runtime options until the first other one, so ARGS go between the two kinds.
+            cmd.arg("--noinform").args(args).args(["--non-interactive", "--no-userinit"]);
             for form in forms {
                 cmd.arg("--eval").arg(form);
             }
             return Ok(cmd);
         }
         let mut cmd = self.plain_command();
+        cmd.envs(self.environment()).args(args);
         if helpers || self.runtime == Runtime::Ecl {
             let fasls = ensure_fasls(self).await?;
             // The ASDF that ECL comes with builds no program once it finds a newer one.
@@ -208,6 +276,9 @@ impl SessionConfig {
             load_userinit: false,
             dynamic_space_mb: None,
             debug_code: true,
+            levels: Levels::default(),
+            args: Vec::new(),
+            env: Vec::new(),
             core: None,
         }
     }
@@ -497,13 +568,14 @@ impl Session {
             Some(image) => image.clone(),
             None => ensure_core(cfg).await?,
         };
-        let mut cmd = cfg.sbcl_command();
+        let mut cmd = cfg.project_command();
         cmd.arg("--core").arg(&core);
         // A runtime option, so it goes before the toplevel ones.
         if let Some(mb) = cfg.dynamic_space_mb {
             cmd.arg("--dynamic-space-size").arg(format!("{mb}MB"));
         }
-        cmd.arg("--noinform").arg("--disable-debugger");
+        // SBCL takes runtime options until the first other one, so the profile's go between the two kinds.
+        cmd.arg("--noinform").args(&cfg.args).arg("--disable-debugger");
         if !cfg.load_userinit {
             cmd.arg("--no-userinit");
         }
@@ -515,6 +587,7 @@ impl Session {
     async fn start_from_fasls(cfg: &SessionConfig) -> Result<Session, StartError> {
         let fasls = ensure_fasls(cfg).await?;
         let mut cmd = cfg.plain_command();
+        cmd.envs(cfg.environment()).args(&cfg.args);
         boot(&mut cmd, cfg, &fasls);
         cmd.arg("--eval").arg(start_form(cfg));
         Session::start_swank(cfg, cmd, |source| missing(cfg, source)).await
@@ -634,14 +707,14 @@ where
 /// The form that starts Swank. It names no package when read, as ZParen's is not there yet then.
 fn start_form(cfg: &SessionConfig) -> String {
     format!(
-        "(cl:funcall (cl:find-symbol \"START-SERVER\" \"ZPAREN\") :debug-code {} :plugins {})",
-        if cfg.debug_code { "cl:t" } else { "cl:nil" },
+        "(cl:funcall (cl:find-symbol \"START-SERVER\" \"ZPAREN\") :compile (cl:list {}) :plugins {})",
+        cfg.compile_arguments(),
         Sexp::Str(format!("{}/", plugins_dir(cfg).display()))
     )
 }
 
 fn missing(cfg: &SessionConfig, source: std::io::Error) -> StartError {
-    let program = if cfg.runtime == Runtime::Ecl { &cfg.ecl } else { &cfg.ccl };
+    let program = cfg.program();
     match source.kind() {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
             StartError::Missing { lisp: cfg.runtime.name(), path: program.display().to_string(), install: install_command(cfg.runtime) }

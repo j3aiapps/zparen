@@ -5,15 +5,15 @@
 
 (in-package #:zparen)
 
-(defun use-own-fasl-cache (debug-code)
+(defun use-own-fasl-cache (name)
   "Keeps the fasls this image compiles apart from ASDF's usual cache. Builds run
 in a separate SBCL with that cache and their own policy, and must not pick up
 fasls compiled here for debugging. A compile from the editor writes its fasl
-where ASDF looks for it, not beside the source, so a later load uses it."
+where ASDF looks for it, not beside the source, so a later load uses it. NAME
+says how the image compiles: fasls made in another way are in another folder."
   (setf uiop:*user-cache*
         (uiop:ensure-directory-pathname
-         (merge-pathnames (format nil "fasl/~a/~:[plain~;debug~]/"
-                                  (uiop:implementation-identifier) debug-code)
+         (merge-pathnames (format nil "fasl/~a/~a/" (uiop:implementation-identifier) name)
                           ;; The cache folder the Rust side uses for cores.
                           #+darwin (merge-pathnames "Library/Caches/ZParen/" (user-homedir-pathname))
                           #-darwin (uiop:xdg-cache-home "zparen/"))))
@@ -23,10 +23,11 @@ where ASDF looks for it, not beside the source, so a later load uses it."
           (declare (ignore options))
           (ensure-directories-exist (asdf:apply-output-translations (compile-file-pathname input))))))
 
-(defun compile-as-session (debug-code)
+(defun compile-as-session (debug-code levels cache)
   "Compiles from here on as a session does, into the fasls a session looks for.
 A startup image loads its systems this way, so a session started from it finds
-their fasls current and does not load them again."
+their fasls current and does not load them again. LEVELS are the optimization
+qualities the user's profile sets, and CACHE names the folder for the fasls."
   ;; Code compiled during development keeps its locals and can be single-stepped.
   ;; Debug 2 leaves step instrumentation off, and a merged tail call hides the
   ;; stepped frame, so it takes debug 3. Builds run in a separate process with
@@ -34,13 +35,15 @@ their fasls current and does not load them again."
   (when debug-code
     #+sbcl (sb-ext:restrict-compiler-policy 'debug 3)
     #-sbcl (proclaim '(optimize (debug 3))))
-  (use-own-fasl-cache debug-code))
+  (when levels (proclaim `(optimize ,@levels)))
+  (use-own-fasl-cache cache))
 
-(defun start-server (&key (debug-code t) plugins)
-  "Starts Swank on a free port and announces it as ZPAREN-PORT <n>. PLUGINS
-is the plugins folder, whose plugins load first."
+(defun start-server (&key (compile '(t () "debug")) plugins)
+  "Starts Swank on a free port and announces it as ZPAREN-PORT <n>. COMPILE
+is the arguments of COMPILE-AS-SESSION. PLUGINS is the plugins folder, whose
+plugins load first."
   (zparen-lisp:enable-debugger)
-  (compile-as-session debug-code)
+  (apply #'compile-as-session compile)
   (setf swank-repl::*globally-redirect-io* t)
   (lock-image-changes)
   (accept-coalton-forms)

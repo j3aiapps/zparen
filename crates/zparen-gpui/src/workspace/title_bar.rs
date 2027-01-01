@@ -121,6 +121,7 @@ impl Workspace {
                     ))
                     .child(self.render_project_menu())
                     .child(self.render_lisp_button(cx))
+                    .children(self.profiles.read(cx).render_button())
                     .children(image),
             )
             .child(

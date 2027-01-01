@@ -331,6 +331,35 @@ and the code that evaluates input. FILE is the source of the code, if known."
 
 (defparameter *frame-limit* 200)
 
+(defvar *break-on* nil
+  "The type of the conditions that stop code run in a REPL where they are
+signaled. NIL leaves *BREAK-ON-SIGNALS* to the user.")
+
+(defun use-debugger-options (break-on frames)
+  "Takes the debugger options of the user's profile, in a running session too."
+  (setf *break-on* break-on
+        *frame-limit* frames)
+  t)
+
+(defun breaking (function &rest arguments)
+  "Only code run in a REPL breaks on signals: ZParen's own requests signal and
+handle conditions all the time."
+  (if *break-on*
+      (let ((*break-on-signals* *break-on*)) (apply function arguments))
+      (apply function arguments)))
+
+(defun not-breaking (function &rest arguments)
+  "The debugger answers ZParen on the thread that stopped, and a condition
+handled on the way must not stop it again."
+  (if *break-on*
+      (let ((*break-on-signals* nil)) (apply function arguments))
+      (apply function arguments)))
+
+(loop for (name wrapper) in '((swank::eval-region breaking)
+                              (swank-mrepl::read-eval-print breaking)
+                              (swank::debug-in-emacs not-breaking))
+      do (zparen-lisp:wrap-function name 'break-on (symbol-function wrapper)))
+
 (defun frames-json-plists (roots)
   (let ((*file-texts* '())
         (lines 0))

@@ -13,8 +13,9 @@ ZParen does not include these Lisps. Install the one you need:
 | ECL | `brew install ecl` | `sudo apt install ecl` |
 
 Then open Settings ▸ Lisp, choose the Lisp in **Common Lisp**, and restart
-Lisp. The choice is for all Common Lisp projects. The status bar shows the
-Lisp that runs and its version.
+Lisp. The choice is for all Common Lisp projects. To change the Lisp of one
+project, use a [profile](projects.md#profiles). The status bar shows the Lisp
+that runs and its version.
 
 ZParen finds `ccl`, `ccl64` and `ecl` on the path and in the usual install
 folders. To use another program, set its path in Settings ▸ Lisp ▸

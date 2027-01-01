@@ -2,6 +2,7 @@
 //! these options, in a file of its own. They count from the next start of Lisp.
 
 use crate::core;
+use crate::lisp_profiles;
 use crate::workspace::{MainWindow, RestartLisp};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -30,7 +31,7 @@ const PROGRAMS: [Program; 5] = [
 ];
 
 /// The Lisps that a Common Lisp project can run on, by the name that the menu shows.
-const COMMON_LISPS: [CommonLisp; 3] = [CommonLisp::Sbcl, CommonLisp::Ccl, CommonLisp::Ecl];
+pub const COMMON_LISPS: [CommonLisp; 3] = [CommonLisp::Sbcl, CommonLisp::Ccl, CommonLisp::Ecl];
 
 impl Program {
     fn title(self) -> &'static str {
@@ -197,7 +198,14 @@ impl LispOptionsPage {
                 }
                 error => error,
             };
-            this.update(cx, |this, cx| this.read(reply, cx)).ok();
+            this.update(cx, |this, cx| {
+                this.read(reply, cx);
+                // The running Lisp may now need a restart, or no longer need one.
+                if let Some(profiles) = lisp_profiles::current(cx) {
+                    profiles.update(cx, |profiles, cx| profiles.refresh(cx));
+                }
+            })
+            .ok();
         }));
         cx.notify();
     }
@@ -311,6 +319,22 @@ fn common_lisp_item(page: &Entity<LispOptionsPage>) -> SettingItem {
     )
 }
 
+/// Restarts Lisp from the Settings window.
+pub fn restart_button() -> Button {
+    Button::new("restart-lisp")
+        .label("Restart Lisp")
+        .small()
+        .on_click(|_, _, cx| {
+            if let Some(MainWindow(main)) = cx.try_global() {
+                let main = *main;
+                main.update(cx, |_, window, cx| {
+                    window.dispatch_action(RestartLisp.boxed_clone(), cx)
+                })
+                .ok();
+            }
+        })
+}
+
 fn restart_item(page: &Entity<LispOptionsPage>, cx: &App) -> SettingItem {
     let error = page.read(cx).error.clone();
     SettingItem::render(move |_, _, cx| {
@@ -325,20 +349,7 @@ fn restart_item(page: &Entity<LispOptionsPage>, cx: &App) -> SettingItem {
         h_flex()
             .gap_2()
             .child(div().flex_1().text_sm().text_color(color).child(about))
-            .child(
-                Button::new("restart-lisp")
-                    .label("Restart Lisp")
-                    .small()
-                    .on_click(|_, _, cx| {
-                        if let Some(MainWindow(main)) = cx.try_global() {
-                            let main = *main;
-                            main.update(cx, |_, window, cx| {
-                                window.dispatch_action(RestartLisp.boxed_clone(), cx)
-                            })
-                            .ok();
-                        }
-                    }),
-            )
+            .child(restart_button())
     })
 }
 

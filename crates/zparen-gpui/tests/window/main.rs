@@ -20,6 +20,7 @@ mod editor;
 mod files;
 mod learn;
 mod other_lisps;
+mod profiles;
 mod project;
 mod repl;
 mod schemes;

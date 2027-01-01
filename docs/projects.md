@@ -68,3 +68,32 @@ ECL](common-lisps.md) have no startup images.
   SBCL. Loading the project there runs its load-time code a second time.
 - **Delete all startup images…** deletes every project's image and ZParen's
   cached base cores.
+
+## Profiles
+
+A profile is a named set of options for Lisp, its compiler, the debugger and
+builds. The title bar shows the project's profile. Click it to choose another
+one. ZParen remembers the choice for each project. Profiles are for Common
+Lisp projects, and they stay on your computer.
+
+- **Default** changes nothing: everything is as in Settings ▸ Lisp.
+- **Fast** compiles at debug 1 and speed 2. You lose stepping and some locals.
+
+Both stay as they are. To make your own, open Settings ▸ **Profiles**, choose
+one, and click **Copy**. An option you leave alone is as in Settings ▸ Lisp.
+
+| Group | Options | Takes effect |
+|---|---|---|
+| Lisp | SBCL, Clozure CL or ECL and its program, arguments, environment variables. For SBCL also the heap and the init file | When Lisp starts |
+| Compiler | Debug, speed and safety levels | When Lisp starts |
+| Debugger | Stop at handled errors or warnings in the REPL, most frames | At once |
+| Builds | Levels and arguments for **Build** | At the next build |
+
+When the running Lisp started with other options, the title bar says
+**restart to apply**.
+
+Compiled files and startup images are kept apart for each set of compiler
+levels, so the first load with new levels compiles the project and its
+dependencies again. An environment variable gives a project an image of its
+own too. The variables are saved as plain text in `profiles.json` in ZParen's
+data folder, so keep passwords and keys out of them.

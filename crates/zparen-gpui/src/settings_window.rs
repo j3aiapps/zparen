@@ -4,6 +4,7 @@ use crate::assistant_page::{self, AssistantPage};
 use crate::core;
 use crate::lisp_options::{self, LispOptionsPage};
 use crate::plugins;
+use crate::profiles_page::{self, ProfilesPage};
 use crate::settings::{self, Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, Settings};
 use crate::systems;
 use crate::themes::{self, Kind, Themes};
@@ -37,8 +38,9 @@ const CODE_FONTS: &[&str] = &[
     "Consolas",
 ];
 
-/// The Assistant page's place among the pages.
-const ASSISTANT: usize = 3;
+/// The places of these among the pages.
+const PROFILES: usize = 3;
+const ASSISTANT: usize = 4;
 
 struct OpenSettings(AnyWindowHandle, Entity<SettingsState>);
 
@@ -47,6 +49,10 @@ impl Global for OpenSettings {}
 /// Opens the window, or brings it to the front.
 pub fn open(cx: &mut App) {
     open_at(None, cx);
+}
+
+pub fn open_profiles(cx: &mut App) {
+    open_at(Some(PROFILES), cx);
 }
 
 pub fn open_assistant(cx: &mut App) {
@@ -106,8 +112,10 @@ struct SettingsWindow {
     state: Entity<SettingsState>,
     assistant: Entity<AssistantPage>,
     lisp: Entity<LispOptionsPage>,
+    profiles: Entity<ProfilesPage>,
     _assistant: Subscription,
     _lisp: Subscription,
+    _profiles: Subscription,
     _settings: Subscription,
     _themes: Subscription,
     _systems: Option<Subscription>,
@@ -118,11 +126,14 @@ impl SettingsWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let assistant = cx.new(|cx| AssistantPage::new(window, cx));
         let lisp = cx.new(|cx| LispOptionsPage::new(window, cx));
+        let profiles = cx.new(|cx| ProfilesPage::new(window, cx));
         Self {
             state: cx.new(|cx| SettingsState::new(window, cx)),
             _assistant: cx.observe(&assistant, |_, _, cx| cx.notify()),
             _lisp: cx.observe(&lisp, |_, _, cx| cx.notify()),
+            _profiles: cx.observe(&profiles, |_, _, cx| cx.notify()),
             lisp,
+            profiles,
             assistant,
             _settings: cx.observe_global::<Settings>(|_, cx| cx.notify()),
             _themes: cx.observe_global::<Themes>(|_, cx| cx.notify()),
@@ -465,6 +476,7 @@ impl Render for SettingsWindow {
                         .page(appearance_page(cx))
                         .page(editor_page())
                         .page(lisp_page(&self.lisp, cx))
+                        .page(profiles_page::page(&self.profiles, cx))
                         .page(assistant_page::page(&self.assistant, cx))
                         .page(plugins::page(cx)),
                 ),

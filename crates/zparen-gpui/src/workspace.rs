@@ -42,6 +42,7 @@ use crate::inspector::Inspector;
 use crate::lambda::Lambdas;
 use crate::learn::Learn;
 use crate::lisp::{self, Dialect};
+use crate::lisp_profiles::{Changed, Profiles};
 use crate::native_window;
 use crate::nav::{self, Place};
 use crate::packages::Packages;
@@ -156,6 +157,7 @@ actions!(
         ShowFiles,
         Reindent,
         RestartLisp,
+        LispProfiles,
         InspectSymbol,
         ToggleInspector,
         ToggleBreakpoint,
@@ -226,6 +228,11 @@ pub struct TestSystem(pub String);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct BuildSystem(pub String);
+
+/// Uses the profile of this name for the project.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = workspace, no_json)]
+pub struct UseProfile(pub String);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings());
@@ -391,6 +398,7 @@ pub fn menus(cx: &App) -> Vec<Menu> {
             item("New REPL", Box::new(NewRepl)),
             item("Search REPL History", Box::new(SearchHistory)),
             item("Restart Lisp", Box::new(RestartLisp)),
+            item("Lisp Profiles…", Box::new(LispProfiles)),
         ]),
         Menu::new("View").items([
             item("Command Palette…", Box::new(CommandPalette)),
@@ -560,6 +568,7 @@ pub struct Workspace {
     /// The arguments of the call at the cursor, for the status bar.
     call_hint: Entity<CallHint>,
     systems: Entity<Systems>,
+    profiles: Entity<Profiles>,
     packages: Entity<Packages>,
     testing: Entity<Testing>,
     traces: Entity<Traces>,
@@ -607,6 +616,7 @@ impl Workspace {
         let package = repl.read(cx).shared_package();
         let debugger = cx.new(|cx| DebuggerPanel::new(package, window, cx));
         let systems = cx.new(|cx| Systems::new(window, cx));
+        let profiles = cx.new(Profiles::new);
         let testing = cx.new(|_| Testing::new());
         let plugins = cx.new(Plugins::new);
         let profiler = cx.new(|_| Profiler::new());
@@ -642,6 +652,12 @@ impl Workspace {
                 this.systems_event(event, window, cx)
             }),
             cx.observe(&systems, |_, _, cx| cx.notify()),
+            cx.observe(&profiles, |_, _, cx| cx.notify()),
+            // Each set of compiler levels has a startup image of its own.
+            cx.subscribe(&profiles, |this, _, _: &Changed, cx| {
+                this.systems
+                    .update(cx, |systems, cx| systems.look_for_image_soon(cx))
+            }),
             cx.subscribe_in(&debugger, window, |this, _, event, window, cx| {
                 this.debugger_event(event, window, cx)
             }),
@@ -767,6 +783,7 @@ impl Workspace {
             repl,
             packages: cx.new(|cx| Packages::new(systems.clone(), cx)),
             systems,
+            profiles,
             testing,
             traces,
             profiler,
@@ -831,6 +848,56 @@ impl Workspace {
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay(window, cx);
         settings_window::open(cx);
+    }
+
+    fn lisp_profiles(&mut self, _: &LispProfiles, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(window, cx);
+        settings_window::open_profiles(cx);
+    }
+
+    /// Uses a profile for the project, and offers the restart that its options need.
+    fn use_profile(&mut self, profile: &UseProfile, window: &mut Window, cx: &mut Context<Self>) {
+        let name = profile.0.clone();
+        let profiles = self.profiles.read(cx).of_project();
+        if profiles.is_none_or(|info| info.chosen == name) {
+            return;
+        }
+        let choose = Request::ChooseProfile { name: name.clone() };
+        let sent = self
+            .profiles
+            .update(cx, |profiles, cx| profiles.send(choose, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let done = sent.await;
+            let answer = this.update_in(cx, |this, window, cx| {
+                if let Err(message) = done {
+                    this.fail(message, cx);
+                    return None;
+                }
+                if !this.profiles.read(cx).waits_for_restart() {
+                    return None;
+                }
+                Some(window.prompt(
+                    PromptLevel::Info,
+                    &format!("Restart Lisp to use {name}?"),
+                    Some(
+                        "Its options for Lisp and the compiler take effect when Lisp starts. A \
+                         restart loses what is only in the REPL, not your files.",
+                    ),
+                    &["Restart Lisp", "Later"],
+                    cx,
+                ))
+            })?;
+            let restart = match answer {
+                Some(answer) => answer.await == Ok(0),
+                None => false,
+            };
+            this.update_in(cx, |this, window, cx| {
+                if restart {
+                    this.restart(&RestartLisp, window, cx)
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn larger_text(&mut self, _: &LargerText, _: &mut Window, cx: &mut Context<Self>) {
@@ -911,6 +978,8 @@ impl Workspace {
             .update(cx, |welcome, cx| welcome.app_event(&event, cx));
         self.systems
             .update(cx, |systems, cx| systems.app_event(&event, cx));
+        self.profiles
+            .update(cx, |profiles, cx| profiles.app_event(&event, cx));
         match event {
             AppEvent::Lisp { event } => {
                 // Lisp waits for an answer there.
@@ -2545,6 +2614,8 @@ impl Render for Workspace {
                 this.step(Step::Continue, cx);
             }))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::lisp_profiles))
+            .on_action(cx.listener(Self::use_profile))
             .on_action(cx.listener(Self::larger_text))
             .on_action(cx.listener(Self::smaller_text))
             .on_action(cx.listener(Self::toggle_word_wrap))

@@ -1,6 +1,7 @@
 //! What opens over the window: the palette, and the list of keys.
 
 use super::*;
+use crate::lisp_profiles;
 use crate::palette::{Choice, Item, Mode, Palette, PaletteEvent};
 use crate::settings::Appearance;
 use crate::shortcuts::{self, Shortcuts};
@@ -328,6 +329,14 @@ impl Workspace {
                 run("Show Packages", Box::new(ShowPackages)),
                 run("Install Dependencies", Box::new(InstallDependencies)),
             ]);
+        }
+        if let Some(info) = self.profiles.read(cx).of_project() {
+            let others = lisp_profiles::all(info).filter(|p| p.name != info.chosen);
+            all.extend(others.map(|p| {
+                let label = format!("Use Profile: {}", p.name);
+                run(&label, Box::new(UseProfile(p.name.clone())))
+            }));
+            all.push(run("Lisp Profiles…", Box::new(LispProfiles)));
         }
         for system in systems.list() {
             let name = &system.name;

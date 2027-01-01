@@ -9,6 +9,7 @@ pub mod files;
 pub mod git;
 pub mod mcp;
 pub mod ops;
+pub mod profiles;
 pub mod project;
 pub mod search;
 pub mod session;

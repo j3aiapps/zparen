@@ -405,10 +405,7 @@ impl Systems {
             }
             AppEvent::FilesChanged { .. } => {
                 self.automatic.failed = false;
-                self.looking = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    this.update(cx, |this, cx| this.look_for_image(cx)).ok();
-                }));
+                self.look_for_image_soon(cx);
             }
             _ => {}
         }
@@ -575,6 +572,14 @@ impl Systems {
             .ok();
         })
         .detach();
+    }
+
+    /// Looks once a row of changes has ended.
+    pub fn look_for_image_soon(&mut self, cx: &mut Context<Self>) {
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update(cx, |this, cx| this.look_for_image(cx)).ok();
+        }));
     }
 
     fn look_for_image(&mut self, cx: &mut Context<Self>) {

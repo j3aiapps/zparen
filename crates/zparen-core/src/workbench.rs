@@ -3,6 +3,7 @@ use crate::course::{self, CourseFile, CourseGitOp, CourseGitReply};
 use crate::files;
 use crate::search;
 use crate::ops::{Op, Reply};
+use crate::profiles::{self, LispProfile, ProfilesInfo};
 use crate::project::{self, DepManager, NewDeps, NewLanguage, Project, ProjectLanguage};
 use crate::session::{use_macos_ca_bundle, Runtime, Session, SessionConfig};
 use crate::sexp::Sexp;
@@ -144,6 +145,17 @@ pub enum Request {
     /// Saves how Lisp starts; it takes effect when Lisp next starts.
     #[serde(rename_all = "camelCase")]
     SetLispOptions { options: LispOptions },
+    /// Every profile, and the one the open project uses.
+    Profiles,
+    /// Adds a profile, or puts it in place of the user's own profile named `was`.
+    #[serde(rename_all = "camelCase")]
+    SaveProfile { was: Option<String>, profile: LispProfile },
+    #[serde(rename_all = "camelCase")]
+    DeleteProfile { name: String },
+    /// Uses a profile for the open project. Its debugger and build options take
+    /// effect at once, the others when Lisp next starts.
+    #[serde(rename_all = "camelCase")]
+    ChooseProfile { name: String },
     /// Installs SBCL with Homebrew, as a task.
     InstallSbcl,
 }
@@ -257,6 +269,7 @@ pub enum Response {
     /// The options and each program found with them, none when it is not there.
     /// `sbclNote` says why the bundled SBCL runs in place of the installed one.
     LispOptions { options: LispOptions, sbcl: Option<String>, sbcl_note: Option<String>, ccl: Option<String>, ecl: Option<String>, chez: Option<String>, racket: Option<String> },
+    Profiles(ProfilesInfo),
     #[serde(rename_all = "camelCase")]
     Image { image: Option<ImageInfo> },
     /// None when the file is untracked or not in a repository.
@@ -406,8 +419,38 @@ pub enum AppEvent {
     FilesChanged { paths: Vec<String> },
 }
 
+/// The options that only a new Lisp takes.
+#[derive(Debug, Clone, PartialEq)]
+struct Launch {
+    runtime: Runtime,
+    program: PathBuf,
+    heap_mb: Option<u32>,
+    load_userinit: bool,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    compile_key: String,
+}
+
+impl Launch {
+    fn of(cfg: &SessionConfig) -> Launch {
+        let sbcl = cfg.runtime == Runtime::Sbcl;
+        Launch {
+            runtime: cfg.runtime,
+            program: cfg.program().into(),
+            // The other Lisps do not take these two.
+            heap_mb: cfg.dynamic_space_mb.filter(|_| sbcl),
+            load_userinit: cfg.load_userinit && sbcl,
+            args: cfg.args.clone(),
+            env: cfg.env.clone(),
+            compile_key: cfg.compile_key(),
+        }
+    }
+}
+
 struct Inner {
     session: Option<Arc<Session>>,
+    /// What the running Common Lisp started with; none for a Scheme.
+    launch: Option<Launch>,
     state: SessionState,
     project: Option<Project>,
     debuggers: HashMap<Thread, Vec<Debugger>>,
@@ -436,18 +479,64 @@ impl Workbench {
             mcp: std::sync::Mutex::new(None),
             config,
             lifecycle: Mutex::new(()),
-            inner: Mutex::new(Inner { session: None, state: SessionState::Stopped, project: None, debuggers: HashMap::new(), watcher: None }),
+            inner: Mutex::new(Inner { session: None, launch: None, state: SessionState::Stopped, project: None, debuggers: HashMap::new(), watcher: None }),
             events: broadcast::channel(8192).0,
         })
     }
 
-    /// Where a project's startup image lives: in the data folder, named for the project's path.
-    fn image_path(&self, p: &Project) -> PathBuf {
+    /// Where a project's startup image lives: in the data folder, named for the
+    /// project's path. A profile's compiler levels and environment have an image of their own.
+    fn image_path(&self, p: &Project, cfg: &SessionConfig) -> PathBuf {
         let mut h: u64 = 0xcbf29ce484222325;
         for b in p.root.as_bytes() {
             h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
         }
-        self.config.data_dir.join("images").join(format!("{}-{h:016x}.core", p.name))
+        let mut own = cfg.levels.key();
+        if !cfg.env.is_empty() {
+            let mut e: u64 = 0xcbf29ce484222325;
+            for b in cfg.env.iter().flat_map(|(name, value)| [name, "=", value, "\0"]).flat_map(str::bytes) {
+                e = (e ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+            own += &format!("-env{e:016x}");
+        }
+        self.config.data_dir.join("images").join(format!("{}-{h:016x}{own}.core", p.name))
+    }
+
+    /// The open project's profile. One that cannot be read is the default, so Lisp still starts.
+    fn profile(&self, p: Option<&Project>) -> LispProfile {
+        let store = profiles::Store::load(&self.config.data_dir).unwrap_or_default();
+        store.chosen(profile_key(p))
+    }
+
+    /// The session config of a project, with its profile applied.
+    fn configured_for(&self, p: Option<&Project>) -> SessionConfig {
+        let mut cfg = self.configured();
+        if p.is_some_and(|p| p.language != ProjectLanguage::CommonLisp) {
+            return cfg;
+        }
+        self.profile(p).apply(&mut cfg);
+        cfg
+    }
+
+    async fn profiles_info(&self) -> Result<ProfilesInfo> {
+        let (project, launch) = {
+            let inner = self.inner.lock().await;
+            (inner.project.clone(), inner.launch.clone().filter(|_| inner.session.is_some()))
+        };
+        let restart = launch.is_some_and(|l| l != Launch::of(&self.configured_for(project.as_ref())));
+        Ok(profiles::Store::load(&self.config.data_dir)?.info(profile_key(project.as_ref()), restart))
+    }
+
+    /// Gives the running Common Lisp the profile's debugger options.
+    async fn apply_debugger_options(&self) -> Result<()> {
+        let (project, session) = {
+            let inner = self.inner.lock().await;
+            (inner.project.clone(), inner.session.clone().filter(|_| inner.launch.is_some()))
+        };
+        match session {
+            Some(s) => use_debugger_options(&s, &self.profile(project.as_ref())).await,
+            None => Ok(()),
+        }
     }
 
     /// The session config with the saved options applied.
@@ -531,7 +620,7 @@ impl Workbench {
     async fn start(self: &Arc<Self>) -> Result<Arc<Session>> {
         self.set_state(SessionState::Starting).await;
         let project = self.inner.lock().await.project.clone();
-        let mut cfg = self.configured();
+        let mut cfg = self.configured_for(project.as_ref());
         cfg.runtime = match project.as_ref().map(|p| p.language) {
             Some(ProjectLanguage::Chez) => Runtime::Chez,
             Some(ProjectLanguage::Racket) => Runtime::Racket,
@@ -541,7 +630,7 @@ impl Workbench {
             cfg.cwd = PathBuf::from(&p.root);
         }
         if let (Some(p), Runtime::Sbcl) = (&project, cfg.runtime) {
-            let image = self.image_path(p);
+            let image = self.image_path(p, &cfg);
             if let Ok(core) = crate::session::core_path(&cfg).await
                 && image_info(&image, &core, Path::new(&p.root), cfg.debug_code).is_some_and(|i| i.used)
             {
@@ -566,12 +655,22 @@ impl Workbench {
                 }
             }
         }
+        if cfg.runtime.is_common_lisp()
+            && let Err(message) = use_debugger_options(&session, &self.profile(project.as_ref())).await
+        {
+            self.set_state(SessionState::Failed { message: message.clone() }).await;
+            return Err(message);
+        }
         let version_op = Op::Eval { form: cfg.runtime.version_form().into(), package: "CL-USER".into() };
         let version = match version_op.run(&session.conn).await {
             Ok(Reply::Evaluated { value, .. }) => value.trim_matches('"').to_string(),
             _ => String::new(),
         };
-        self.inner.lock().await.session = Some(session.clone());
+        {
+            let mut inner = self.inner.lock().await;
+            inner.session = Some(session.clone());
+            inner.launch = cfg.runtime.is_common_lisp().then(|| Launch::of(&cfg));
+        }
         self.set_state(SessionState::Ready { pid: session.pid.unwrap_or_default(), version, image: cfg.core.is_some(), runtime: cfg.runtime }).await;
         if let (Some(note), Runtime::Sbcl) = (&cfg.avoided_sbcl, cfg.runtime) {
             let text = format!("{note} Settings can choose another.\n");
@@ -716,7 +815,10 @@ impl Workbench {
             }
             Request::Build { system } => {
                 let p = self.project().await?;
-                let cmd = self.configured().script(false, p.build_forms(&system)).await.map_err(|e| e.to_string())?;
+                let cfg = self.configured_for(Some(&p));
+                let options = self.profile(Some(&p)).build;
+                let args = profiles::split_args(&options.args)?;
+                let cmd = cfg.script(false, &args, p.build_forms(&system, &options.levels, &cfg.cache_dir)).await.map_err(|e| e.to_string())?;
                 self.process_task(format!("build {system}"), cmd, &p.root);
                 Ok(Response::Ok)
             }
@@ -869,16 +971,16 @@ impl Workbench {
             }
             Request::Image => {
                 let p = self.project().await?;
-                let cfg = self.configured();
+                let cfg = self.configured_for(Some(&p));
                 if cfg.runtime != Runtime::Sbcl {
                     return Err(ONLY_SBCL_IMAGES.into());
                 }
                 let core = crate::session::core_path(&cfg).await.map_err(|e| e.to_string())?;
-                Ok(Response::Image { image: image_info(&self.image_path(&p), &core, Path::new(&p.root), cfg.debug_code) })
+                Ok(Response::Image { image: image_info(&self.image_path(&p, &cfg), &core, Path::new(&p.root), cfg.debug_code) })
             }
             Request::DeleteImage => {
                 let p = self.project().await?;
-                let path = self.image_path(&p);
+                let path = self.image_path(&p, &self.configured_for(Some(&p)));
                 if path.is_file() {
                     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
                 }
@@ -907,20 +1009,20 @@ impl Workbench {
             }
             Request::SaveImage { systems } => {
                 let p = self.project().await?;
-                let cfg = self.configured();
+                let cfg = self.configured_for(Some(&p));
                 if cfg.runtime != Runtime::Sbcl {
                     return Err(ONLY_SBCL_IMAGES.into());
                 }
                 let core = crate::session::ensure_core(&cfg).await.map_err(|e| e.to_string())?;
-                let path = self.image_path(&p);
+                let path = self.image_path(&p, &cfg);
                 std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
                 let tmp = path.with_extension("tmp");
                 let listed = path.with_extension("files");
                 let started = std::time::SystemTime::now();
-                let mut cmd = cfg.sbcl_command();
+                let mut cmd = cfg.project_command();
                 cmd.arg("--core").arg(&core).args(["--noinform", "--non-interactive", "--no-userinit"]);
                 let debug_code = cfg.debug_code;
-                cmd.arg("--eval").arg(Sexp::list([Sexp::sym("zparen::compile-as-session"), Sexp::sym(if debug_code { "t" } else { "nil" })]).to_string());
+                cmd.arg("--eval").arg(format!("(zparen::compile-as-session {})", cfg.compile_arguments()));
                 for form in p.setup_forms() {
                     cmd.arg("--eval").arg(form.to_string());
                 }
@@ -965,16 +1067,15 @@ impl Workbench {
             }
             Request::CleanTests { system, tests } => {
                 let p = self.project().await?;
-                let cfg = self.configured();
+                let cfg = self.configured_for(Some(&p));
                 // The session's fasls and policy, so files the session compiled load without compiling again.
-                let debug = if cfg.debug_code { "t" } else { "nil" };
-                let mut forms = vec![Sexp::list([Sexp::sym("zparen::compile-as-session"), Sexp::sym(debug)]).to_string()];
+                let mut forms = vec![format!("(zparen::compile-as-session {})", cfg.compile_arguments())];
                 forms.extend(p.setup_forms().iter().map(Sexp::to_string));
                 let refs = Sexp::list(tests.iter().map(|r| Sexp::list([Sexp::str(&r.framework), Sexp::str(&r.id)])));
                 let check = Sexp::list([Sexp::sym("zparen::clean-check"), Sexp::str(&system), Sexp::list([Sexp::sym("quote"), refs])]);
                 forms.push(check.to_string());
                 // It has ZParen's helpers, but not the project's startup image, which holds the project as it was.
-                let mut cmd = cfg.script(true, forms).await.map_err(|e| e.to_string())?;
+                let mut cmd = cfg.script(true, &[], forms).await.map_err(|e| e.to_string())?;
                 cmd.current_dir(&p.root).stdin(Stdio::null()).kill_on_drop(true);
                 let out = tokio::time::timeout(std::time::Duration::from_secs(300), cmd.output())
                     .await
@@ -1004,6 +1105,23 @@ impl Workbench {
                 std::fs::write(self.config.data_dir.join(OPTIONS_FILE), json).map_err(|e| e.to_string())?;
                 *self.options.lock().unwrap() = options;
                 Ok(Response::Ok)
+            }
+            Request::Profiles => Ok(Response::Profiles(self.profiles_info().await?)),
+            Request::SaveProfile { was, profile } => {
+                profiles::Store::save(&self.config.data_dir, was.as_deref(), profile)?;
+                self.apply_debugger_options().await?;
+                Ok(Response::Profiles(self.profiles_info().await?))
+            }
+            Request::DeleteProfile { name } => {
+                profiles::Store::delete(&self.config.data_dir, &name)?;
+                self.apply_debugger_options().await?;
+                Ok(Response::Profiles(self.profiles_info().await?))
+            }
+            Request::ChooseProfile { name } => {
+                let project = self.inner.lock().await.project.clone();
+                profiles::Store::choose(&self.config.data_dir, profile_key(project.as_ref()), &name)?;
+                self.apply_debugger_options().await?;
+                Ok(Response::Profiles(self.profiles_info().await?))
             }
             Request::Hyperspec { symbol } => {
                 let found = crate::docs::lookup(&symbol).await;
@@ -1300,6 +1418,21 @@ fn manager_command(argv: &[String]) -> tokio::process::Command {
     cmd.args(&argv[1..]);
     use_macos_ca_bundle(&mut cmd);
     cmd
+}
+
+/// What a project's choice of profile is saved under.
+fn profile_key(p: Option<&Project>) -> &str {
+    p.map_or("", |p| &p.root)
+}
+
+/// The frames the debugger shows when the profile does not say.
+const FRAMES: u32 = 200;
+
+async fn use_debugger_options(s: &Session, profile: &LispProfile) -> Result<()> {
+    let frames = if profile.frames == 0 { FRAMES } else { profile.frames };
+    let form = format!("(zparen::use-debugger-options '{} {frames})", profile.break_on.lisp_type());
+    let form = Sexp::parse(&form).map_err(|e| format!("{e:?}"))?;
+    s.conn.rex(form, "COMMON-LISP-USER", Thread::T).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
 const OPTIONS_FILE: &str = "lisp-options.json";

@@ -291,6 +291,12 @@ impl App {
         self.does(&format!("click 600 {}", 400 + 23 * nth));
     }
 
+    /// As `answer`, for a question with two answers.
+    pub fn answer_of_two(&mut self, nth: usize) {
+        self.does("wait 400");
+        self.does(&format!("click 600 {}", 411 + 23 * nth));
+    }
+
     /// Puts text in at once, as pasting does.
     pub fn write(&mut self, text: &str) {
         self.does(&format!("type {}", serde_json::to_string(text).unwrap()));
