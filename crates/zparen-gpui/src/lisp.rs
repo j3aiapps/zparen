@@ -32,15 +32,6 @@ impl Dialect {
         }
     }
 
-    /// The Lisp that runs the dialect.
-    pub fn lisp(self) -> &'static str {
-        match self {
-            Dialect::CommonLisp => "SBCL",
-            Dialect::Scheme => "Chez Scheme",
-            Dialect::Racket => "Racket",
-        }
-    }
-
     pub fn from_id(id: &str) -> Option<Dialect> {
         [Dialect::CommonLisp, Dialect::Scheme, Dialect::Racket]
             .into_iter()

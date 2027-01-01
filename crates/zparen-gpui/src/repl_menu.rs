@@ -52,10 +52,12 @@ pub struct Target<'a> {
 /// An item, or None for a line between two groups.
 pub type Item = Option<(&'static str, Box<dyn Action>)>;
 
-/// The items for `target`. `editable` is for the input, and `traces` tells of a traced function.
+/// The items for `target`. Only SBCL traces functions. `editable` is for the input, and `traces`
+/// tells of a traced function.
 pub fn items(
     target: Option<Target>,
     dialect: Dialect,
+    sbcl: bool,
     editable: bool,
     traces: impl Fn(&str) -> bool,
 ) -> Vec<Item> {
@@ -123,7 +125,9 @@ pub fn items(
                     true => "Stop Tracing Function",
                     false => "Trace Function",
                 };
-                add(trace, Do::Trace(name));
+                if sbcl {
+                    add(trace, Do::Trace(name));
+                }
             }
         }
     }
@@ -159,7 +163,9 @@ mod tests {
             cursor,
         };
         let editable = what == What::Prompt;
-        let items = items(Some(target), dialect, editable, |name| name == "traced");
+        let items = items(Some(target), dialect, true, editable, |name| {
+            name == "traced"
+        });
         let names = items.iter().map(|i| i.as_ref().map_or("-", |i| i.0));
         names.collect::<Vec<_>>().join(", ")
     }
@@ -192,7 +198,7 @@ mod tests {
 
     #[test]
     fn elsewhere_it_only_clears() {
-        let items = items(None, Dialect::Scheme, false, |_| false);
+        let items = items(None, Dialect::Scheme, true, false, |_| false);
         assert_eq!(items.len(), 1);
     }
 }

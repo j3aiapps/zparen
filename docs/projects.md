@@ -46,14 +46,15 @@ has four buttons:
   its built program would start.
 - **Load** loads the system and fetches its dependencies.
 - **Test** runs `asdf:test-system`.
-- **Build** runs `asdf:make` in a separate SBCL and streams the output to the
+- **Build** runs `asdf:make` in a separate Lisp and streams the output to the
   **Output** panel.
 
 ## Startup images
 
 A startup image is an SBCL core saved with the project's systems loaded, so
 Lisp starts with them instead of loading them again. It is built in a
-separate SBCL, and the running Lisp is not touched.
+separate SBCL, and the running Lisp is not touched. [Clozure CL and
+ECL](common-lisps.md) have no startup images.
 
 - **Save startup image** in the title bar saves one. The button shows while
   the project has no image, and says **Startup image out of date** when the

@@ -102,6 +102,7 @@ use structure::Expansions;
 use tokio::sync::broadcast::error::RecvError;
 use zparen_core::ops::{Note, Op, Reply, XrefKind};
 use zparen_core::project::ProjectLanguage;
+use zparen_core::session::Runtime;
 use zparen_core::swank::ChannelMessage;
 use zparen_core::swank::Event;
 use zparen_core::workbench::{AppEvent, DirEntry, Request, Response, SessionState};
@@ -897,7 +898,7 @@ impl Workspace {
 
     /// The running Lisp's name and version. SBCL gives only its number.
     fn lisp_name(&self, version: &str, cx: &App) -> String {
-        let name = self.repl.read(cx).dialect().lisp();
+        let name = self.repl.read(cx).runtime().name();
         if version.starts_with(|c: char| c.is_ascii_digit()) {
             format!("{name} {version}")
         } else {
@@ -952,6 +953,13 @@ impl Workspace {
                 }
             }
             AppEvent::Status(status) => {
+                if let SessionState::Ready { runtime, .. } = &status.session {
+                    self.repl.update(cx, |repl, _| repl.set_runtime(*runtime));
+                    let sbcl = *runtime == Runtime::Sbcl;
+                    self.debugger.update(cx, |debugger, cx| {
+                        debugger.set_leaves_frames(sbcl, window, cx)
+                    });
+                }
                 self.follow_project(status.project.as_ref(), window, cx);
                 if status.session != self.session {
                     let notice = match &status.session {

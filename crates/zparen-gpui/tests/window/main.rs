@@ -19,6 +19,7 @@ mod debugger;
 mod editor;
 mod files;
 mod learn;
+mod other_lisps;
 mod project;
 mod repl;
 mod schemes;

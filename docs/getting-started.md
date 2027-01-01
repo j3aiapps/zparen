@@ -15,6 +15,8 @@ open it, and drag ZParen to Applications.
   Homebrew, ZParen uses that one instead. It must be SBCL 2.6.9 or later.
   Stepping can loop forever in SBCL 2.7.0, so ZParen uses its own SBCL when
   2.7.0 is installed, unless you choose 2.7.0 in Settings.
+- Projects can also run on [Clozure CL or ECL](common-lisps.md), which you
+  install yourself.
 - ZParen checks for a newer release when it starts, and from ZParen ▸ Check
   for Updates…. It installs the update and restarts when you agree.
 

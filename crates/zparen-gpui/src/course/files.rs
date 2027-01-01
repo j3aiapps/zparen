@@ -393,10 +393,12 @@ fn support(package: &str) -> String {
 
 (defmacro checking (name &body checks)
   \"Runs CHECKS with a time limit. While NAME is a stub the test is skipped,
-and an error, an endless loop or a stack overflow fails it.\"
-  `(handler-case (sb-ext:with-timeout 5 ,@checks)
+and an error, an endless loop or a stack overflow fails it.
+Only SBCL has the time limit.\"
+  `(handler-case (#+sbcl sb-ext:with-timeout #+sbcl 5 #-sbcl progn ,@checks)
      (not-written-yet ()
        (fiveam:skip \"~(~a~) is not written yet.\" ',name))
+     #+sbcl
      (sb-ext:timeout ()
        (fiveam:fail \"~(~a~) did not finish in 5 seconds. Is there an endless loop?\" ',name))
      (serious-condition (e)

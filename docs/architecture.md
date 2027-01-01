@@ -30,6 +30,12 @@ writes it to a temporary file, and renames it into
 `~/Library/Caches/ZParen`. The cache key covers the SBCL version and every
 bundled Lisp file. A warm start takes about 50 ms.
 
+[Clozure CL and ECL](common-lisps.md) start from compiled files in place of a
+core. `boot.lisp` loads them, from a folder in the same cache whose name has
+the same kind of key. `portable.lisp` has what these Lisps do in another way
+than SBCL, such as locks, wrapped functions and frames, and the other helpers
+call it.
+
 SBCL exits when its standard input closes. ZParen holds that pipe, so a
 crashed IDE never leaves an orphan SBCL behind.
 

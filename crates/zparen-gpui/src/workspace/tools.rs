@@ -13,7 +13,7 @@ impl Workspace {
         if dialect != Dialect::Scheme {
             panels.push(Panel::Tests);
         }
-        if dialect == Dialect::CommonLisp {
+        if self.on_sbcl(cx) {
             panels.extend([Panel::Trace, Panel::Profile]);
         }
         panels
@@ -118,7 +118,7 @@ impl Workspace {
 
     /// Starts or stops tracing the function at the cursor, and says which it did beside it.
     pub(super) fn toggle_trace(&mut self, _: &ToggleTrace, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.debugs(cx) {
+        if !self.on_sbcl(cx) {
             return cx.propagate();
         }
         let traces = self.traces.clone();
@@ -130,7 +130,7 @@ impl Workspace {
 
     /// Shows the machine code of the function at the cursor under its line.
     pub(super) fn disassemble(&mut self, _: &Disassemble, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.debugs(cx) {
+        if !self.disassembles(cx) {
             return cx.propagate();
         }
         self.answer_about_name(cx, |name, package, cx| {
@@ -146,7 +146,7 @@ impl Workspace {
 
     /// Runs the selection, or the top-level form at the cursor, under the profiler.
     pub(super) fn profile_form(&mut self, _: &ProfileForm, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.debugs(cx) {
+        if !self.on_sbcl(cx) {
             return cx.propagate();
         }
         if let Some((form, package)) = self.current_code(cx) {
@@ -161,7 +161,7 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.project.is_some() && self.debugs(cx) {
+        if self.project.is_some() && self.on_sbcl(cx) {
             self.profiler.update(cx, |profiler, cx| profiler.toggle(cx));
         }
     }

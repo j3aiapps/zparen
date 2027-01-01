@@ -210,6 +210,7 @@ Without tests and generated code, ZParen is about 12,200 lines of TypeScript,
 | [Edit code](docs/editing.md) | Keys, Vim and Emacs bindings, structural editing, checking as you type, search and files |
 | [Projects](docs/projects.md) | Opening and creating projects, dependency managers, systems and startup images |
 | [Coalton](docs/coalton.md) | Coalton projects and files, types, the manual, and type errors |
+| [Clozure CL and ECL](docs/common-lisps.md) | Common Lisp projects on another Lisp than SBCL, and what works there |
 | [Chez Scheme and Racket](docs/scheme.md) | Scheme projects, their libraries, packages and tests, and what works in them |
 | [Learn Lisp](docs/learn.md) | The course: lessons, exercises, checks, and progress in git |
 | [Assistant and MCP](docs/assistant.md) | Claude, OpenAI, Claude Code and Codex in the app, and Claude Code over MCP |

@@ -15,6 +15,9 @@ struct About {
     selected: bool,
     name: bool,
     read_only: bool,
+    /// Whether Lisp traces and profiles, and whether it shows machine code.
+    sbcl: bool,
+    disassembles: bool,
     /// Whether the name is of a traced function.
     traced: bool,
 }
@@ -41,6 +44,8 @@ fn items(about: &About) -> Vec<Item> {
             add("Compile Selection", Box::new(CompileForm));
             if common_lisp {
                 add("Inspect Value", Box::new(InspectSymbol));
+            }
+            if common_lisp && about.sbcl {
                 add("Profile Selection", Box::new(ProfileForm));
             }
         } else {
@@ -50,7 +55,7 @@ fn items(about: &About) -> Vec<Item> {
             if common_lisp && about.name {
                 add("Inspect", Box::new(InspectSymbol));
             }
-            if common_lisp {
+            if common_lisp && about.sbcl {
                 add("Profile Form", Box::new(ProfileForm));
             }
         }
@@ -65,13 +70,15 @@ fn items(about: &About) -> Vec<Item> {
             if common_lisp && !about.read_only {
                 add("Rename Symbol…", Box::new(RenameSymbol));
             }
-            if common_lisp {
+            if common_lisp && about.sbcl {
                 let trace = if about.traced {
                     "Stop Tracing Function"
                 } else {
                     "Trace Function"
                 };
                 add(trace, Box::new(ToggleTrace));
+            }
+            if common_lisp && about.disassembles {
                 add("Disassemble Function", Box::new(Disassemble));
             }
         }
@@ -106,6 +113,8 @@ impl Workspace {
             dialect: tab.dialect,
             selected: !state.selected_range().is_empty(),
             read_only: self.read_only(&tab.path),
+            sbcl: self.on_sbcl(cx),
+            disassembles: self.disassembles(cx),
             traced: name.as_ref().is_some_and(|(name, _)| traces.traces(name)),
             name: name.is_some(),
         };
@@ -128,6 +137,8 @@ mod tests {
             selected,
             name,
             read_only: false,
+            sbcl: true,
+            disassembles: true,
             traced: false,
         };
         let names = items(&about);
@@ -163,6 +174,8 @@ mod tests {
             dialect,
             selected,
             name: true,
+            sbcl: true,
+            disassembles: true,
             read_only: true,
             traced: true,
         };
@@ -182,5 +195,40 @@ mod tests {
         );
         assert_eq!(names(about(None, true)), ["Copy"]);
         assert!(names(about(None, false)).is_empty());
+    }
+
+    #[test]
+    fn a_lisp_without_the_tools_has_no_items_for_them() {
+        let about = |sbcl, disassembles| About {
+            dialect: Some(Dialect::CommonLisp),
+            selected: false,
+            name: true,
+            sbcl,
+            disassembles,
+            read_only: false,
+            traced: false,
+        };
+        let tools = |about: &About| {
+            let items = items(about).into_iter().flatten().map(|item| item.0);
+            let of = [
+                "Profile Form",
+                "Trace Function",
+                "Disassemble Function",
+                "Inspect",
+            ];
+            items.filter(|name| of.contains(name)).collect::<Vec<_>>()
+        };
+        let all = [
+            "Inspect",
+            "Profile Form",
+            "Trace Function",
+            "Disassemble Function",
+        ];
+        assert_eq!(tools(&about(true, true)), all);
+        assert_eq!(
+            tools(&about(false, true)),
+            ["Inspect", "Disassemble Function"]
+        );
+        assert_eq!(tools(&about(false, false)), ["Inspect"]);
     }
 }

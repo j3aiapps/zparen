@@ -18,8 +18,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 
-const INSTRUCTIONS: &str = "ZParen is a Common Lisp IDE. These tools work in the user's running SBCL image, \
-which the user sees and edits at the same time. Start with project_info. Prefer compile_form for definitions and \
+const INSTRUCTIONS: &str = "ZParen is a Common Lisp IDE. These tools work in the user's running Lisp image, \
+which the user sees and edits at the same time. Start with project_info, which names the Lisp: SBCL, Clozure CL or ECL. Prefer compile_form for definitions and \
 eval for experiments. When a tool reports the debugger, inspect it with debugger_state and leave it with invoke_restart.";
 
 #[derive(Clone)]

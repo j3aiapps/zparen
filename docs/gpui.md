@@ -175,7 +175,7 @@ compares them. `docs/gpui-migration.md` lists where the engine follows Vim inste
 ## Drive the window
 
 The tests in `crates/zparen-gpui/tests/window` run the app with folders of its own and use its window through the driver.
-They need SBCL. Those for Chez, Racket and the course are left out when the program is not installed, and those for the
+They need SBCL. Those for Clozure CL, ECL, Chez, Racket and the course are left out when the program is not installed, and those for the
 assistant use the stand-ins in `e2e/`, which need Node. A test that fails leaves a picture in `target/tmp/window`:
 
     cargo test -p zparen-gpui --features driver --test window -- --test-threads=4

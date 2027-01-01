@@ -50,6 +50,7 @@ Wrapper symbols are compared by name, since they vary between SBCL releases."
       (second name)
       name))
 
+#+sbcl
 (defun hidden-node-p (node)
   (let* ((name (frame-name (sb-sprof::node-name node)))
          (sym (if (consp name) (find-if #'symbolp (rest name)) name)))
@@ -57,11 +58,13 @@ Wrapper symbols are compared by name, since they vary between SBCL releases."
         (and sym (symbolp sym) (symbol-package sym)
              (member (package-name (symbol-package sym)) *hidden-packages* :test #'string=)))))
 
+#+sbcl
 (defun node-label (node)
   (let ((*package* (find-package :cl-user))
         (*print-right-margin* most-positive-fixnum))
     (prin1-to-string (frame-name (sb-sprof::node-name node)))))
 
+#+sbcl
 (defun call-counts (node)
   "NODE's callees with the samples in which each was called from it."
   (loop for e in (sb-sprof::vertex-edges node)
@@ -69,6 +72,7 @@ Wrapper symbols are compared by name, since they vary between SBCL releases."
         when (and (typep v 'sb-sprof::node) (not (hidden-node-p v)))
           collect (list (node-label v) (sb-sprof::call-count e))))
 
+#+sbcl
 (defun profile-report (&optional (limit 200))
   "The last profile as (:SAMPLES N :ROWS ((:NAME :SELF :TOTAL :CALLERS :CALLEES) ...)),
 counting samples."
@@ -94,22 +98,26 @@ counting samples."
                                                                             (or (second (assoc label (call-counts c) :test #'string=)) 0))))
                                             :callees (by-count (call-counts n))))))))))
 
+#+sbcl
 (defun outside-frames ()
   (let ((names '()))
     (sb-debug:map-backtrace
      (lambda (frame) (push (frame-name (sb-di:debug-fun-name (sb-di:frame-debug-fun frame))) names)))
     names))
 
+#+sbcl
 (defun start-profiling (&key (mode :cpu) (threads :all))
   (sb-sprof:reset)
   (setf *outside-frames* (outside-frames))
   (sb-sprof:start-profiling :mode mode :sample-interval 0.001 :max-samples 200000 :threads threads)
   t)
 
+#+sbcl
 (defun stop-profiling ()
   (sb-sprof:stop-profiling)
   (profile-report))
 
+#+sbcl
 (defun profile-form (string &optional (mode :cpu))
   "Runs the form in STRING under the statistical profiler, sampling this thread.
 The form is compiled first, so the profile shows running it, not compiling it;
@@ -132,6 +140,7 @@ its function is named in this package, which profiles leave out."
          (fun (cond ((and (symbolp name) (macro-function name)) (macro-function name))
                     ((fboundp name) (fdefinition name))
                     (t (error "~s is not a function." name)))))
+    #+sbcl
     (loop for info = (sb-impl::encapsulation-info fun) while info
           do (setf fun (sb-impl::encapsulation-info-definition info)))
     (with-output-to-string (*standard-output*)
@@ -139,10 +148,32 @@ its function is named in this package, which profiles leave out."
 
 (defun abort-requests (ids)
   "Unwinds the threads still answering the Swank requests IDS."
+  #+sbcl
   (dolist (thread (sb-thread:list-all-threads))
     (when (and (not (eq thread sb-thread:*current-thread*))
                (intersection ids (sb-thread:symbol-value-in-thread 'swank::*pending-continuations* thread nil)))
-      (ignore-errors (sb-thread:interrupt-thread thread (lambda () (abort)))))))
+      (ignore-errors (sb-thread:interrupt-thread thread (lambda () (abort))))))
+  #-sbcl
+  (loop for (id . thread) in (zparen-lisp:with-recursive-lock (*answering-lock*) (copy-list *answering*))
+        when (and (member id ids) (not (eq thread (swank/backend:current-thread))))
+          do (ignore-errors (swank/backend:interrupt-thread thread (lambda () (abort))))))
+
+;; Only SBCL reads another thread's variables, so elsewhere each request says which thread answers it.
+#-sbcl
+(defvar *answering* '() "The (ID . THREAD) of each Swank request being answered.")
+#-sbcl
+(defvar *answering-lock* (zparen-lisp:make-lock "zparen requests"))
+
+#-sbcl
+(defun note-request (function form package id)
+  (let ((entry (cons id (swank/backend:current-thread))))
+    (zparen-lisp:with-recursive-lock (*answering-lock*) (push entry *answering*))
+    (unwind-protect (funcall function form package id)
+      (zparen-lisp:with-recursive-lock (*answering-lock*)
+        (setf *answering* (delete entry *answering* :test #'eq))))))
+
+#-sbcl
+(zparen-lisp:wrap-function 'swank::eval-for-emacs 'requests 'note-request)
 
 ;;; Checking a rename. The editor renames a local variable or function in the
 ;;; text; here both versions are fully macroexpanded, so every binding left is
@@ -165,7 +196,9 @@ when they cannot be read or expanded."
 
 (defun expand-fully (form)
   ;; SBCL's macroexpand-all leaves a DEFUN or DEFMACRO it is given whole, so the outer macro goes first.
-  (sb-cltl2:macroexpand-all (macroexpand form)))
+  #+sbcl (sb-cltl2:macroexpand-all (macroexpand form))
+  #+ccl (ccl:macroexpand-all form)
+  #-(or sbcl ccl) (error "~a cannot expand all the macros in a form." (lisp-implementation-type)))
 
 (defun same-code-p (old new)
   (let ((gensyms (make-hash-table)) (back (make-hash-table)))
@@ -227,10 +260,11 @@ when they cannot be read or expanded."
                    (quote (data a b))
                    (function
                     (let ((x (second a)) (y (second b)))
-                      (if (and (consp x) (consp y) (member (car x) '(lambda sb-int:named-lambda)) (eq (car x) (car y)))
+                      (if (and (consp x) (consp y) (member (car x) '(lambda #+sbcl sb-int:named-lambda #+ccl ccl:nfunction)) (eq (car x) (car y)))
                           (compound x y vars fns)
                           (fname x y fns))))
                    (lambda (and (= (length a) (length b)) (lambda-list (second a) (second b) (cddr a) (cddr b) vars fns)))
+                   #+sbcl
                    (sb-int:named-lambda
                     (and (data (second a) (second b)) (lambda-list (third a) (third b) (cdddr a) (cdddr b) vars fns)))
                    ((let let* symbol-macrolet)
@@ -280,7 +314,7 @@ or \"error: why\" when it cannot be renamed."
               (why (format nil "error: Lisp does not know ~a yet. Load the code that defines it first." token))
               ((null home) (format nil "error: ~a belongs to no package." token))
               ((eq home (find-package "KEYWORD")) (format nil "error: ~a is a keyword. Keywords mean the same everywhere, so ZParen does not rename them." token))
-              ((sb-ext:package-locked-p home)
+              ((or #+sbcl (sb-ext:package-locked-p home) (eq home (find-package "COMMON-LISP")))
                (format nil "error: ~a belongs to ~a, which is locked." token (package-name home)))
               (t (format nil "~a~%~a" (package-name home) (symbol-name symbol))))))))
 

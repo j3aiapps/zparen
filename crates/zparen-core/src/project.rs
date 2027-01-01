@@ -247,16 +247,10 @@ impl Project {
         forms
     }
 
-    /// `sbcl` arguments that build SYSTEM's executable with `asdf:make`.
-    pub fn build_args(&self, system: &str) -> Vec<String> {
-        let mut args = vec!["--noinform".to_string(), "--non-interactive".into(), "--no-userinit".into()];
-        for f in self.setup_forms() {
-            args.push("--eval".into());
-            args.push(f.to_string());
-        }
-        args.push("--eval".into());
-        args.push(Sexp::list([Sexp::sym("asdf:make"), Sexp::str(system)]).to_string());
-        args
+    /// The forms that build SYSTEM's executable with `asdf:make` in a new Lisp.
+    pub fn build_forms(&self, system: &str) -> Vec<String> {
+        let make = Sexp::list([Sexp::sym("asdf:make"), Sexp::str(system)]);
+        self.setup_forms().iter().chain([&make]).map(Sexp::to_string).collect()
     }
 
     /// The shell command that installs declared dependencies, when the

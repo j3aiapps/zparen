@@ -250,7 +250,7 @@ impl Workspace {
         let form = reading.form_at(at).and_then(|form| text.get(form));
         let path = tab.path.display().to_string();
         let source = match dialect {
-            Dialect::CommonLisp => "SBCL",
+            Dialect::CommonLisp => self.repl.read(cx).runtime().name(),
             Dialect::Racket => "Racket",
             _ => "Chez Scheme",
         };

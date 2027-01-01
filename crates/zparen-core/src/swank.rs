@@ -320,6 +320,8 @@ pub enum RexError {
     Aborted(String),
     #[error("lisp connection closed")]
     Disconnected,
+    #[error("This Lisp keeps no record of the code that uses a name.")]
+    NoRecord,
 }
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Sexp, String>>>>>;

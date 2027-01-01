@@ -149,9 +149,19 @@ fn carried(breakpoint: &Breakpoint, edit: &Edit) -> Option<Breakpoint> {
 }
 
 impl Workspace {
-    /// Breakpoints, stepping and inspecting work in SBCL only.
+    /// Inspecting, packages and more REPLs work in Common Lisp only.
     pub(super) fn debugs(&self, cx: &App) -> bool {
         self.repl.read(cx).dialect() == Dialect::CommonLisp
+    }
+
+    /// Breakpoints, stepping, traces and profiles work in SBCL only.
+    pub(super) fn on_sbcl(&self, cx: &App) -> bool {
+        self.debugs(cx) && self.repl.read(cx).runtime() == Runtime::Sbcl
+    }
+
+    /// ECL needs a function's source to show its code.
+    pub(super) fn disassembles(&self, cx: &App) -> bool {
+        self.debugs(cx) && self.repl.read(cx).runtime() != Runtime::Ecl
     }
 
     pub(super) fn debugger_event(
@@ -430,7 +440,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if event.button != MouseButton::Left || !tab.has_breakpoints() || !self.debugs(cx) {
+        if event.button != MouseButton::Left || !tab.has_breakpoints() || !self.on_sbcl(cx) {
             return;
         }
         let hit = tab.editor.read(cx).hit_test(event.position);
@@ -452,7 +462,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if !tab.has_breakpoints() || !self.debugs(cx) {
+        if !tab.has_breakpoints() || !self.on_sbcl(cx) {
             return cx.propagate();
         }
         let row = tab.editor.read(cx).cursor_position().line as usize;
@@ -497,7 +507,7 @@ impl Workspace {
         let Some(breakpoints) = self.breakpoints.get(&path) else {
             return;
         };
-        if !self.ready() || !self.debugs(cx) {
+        if !self.ready() || !self.on_sbcl(cx) {
             return;
         }
         let sent = breakpoints.clone();

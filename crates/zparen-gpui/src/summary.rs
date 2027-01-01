@@ -159,7 +159,7 @@ pub fn frame_rows<'a>(frames: &'a [Frame], opened: &HashSet<i64>) -> Vec<Row<'a>
 pub fn fold_label(frames: &[Frame]) -> String {
     let all = |owner| frames.iter().all(|f| f.owner == owner);
     let what = if all(Owner::System) {
-        "SBCL and Swank"
+        "Lisp and Swank"
     } else if all(Owner::Library) {
         "library"
     } else {
@@ -323,7 +323,7 @@ mod tests {
         use Owner::*;
         let owners = [System, Yours, System, Library, Yours, System];
         let frames: Vec<_> = (0..).zip(owners).map(|(i, o)| frame(i, o)).collect();
-        let one = "1 SBCL and Swank frame";
+        let one = "1 Lisp and Swank frame";
         assert_eq!(rows(&frames, &[]), [one, "1", "2 other frames", "4", one]);
         assert_eq!(rows(&frames, &[2]), [one, "1", "2", "3", "4", one]);
         let library = [frame(0, System), frame(1, Library), frame(2, System)];

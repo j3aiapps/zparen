@@ -28,6 +28,10 @@ files change.
 
 ## Checks
 
+`crates/zparen-core/tests/other_lisps.rs` starts Clozure CL and ECL, and is left
+out when they are not installed. `ZPAREN_SBCL`, `ZPAREN_CCL` and `ZPAREN_ECL`
+set the program to test.
+
 `scripts/verify.sh` runs every check: the Rust tests against a real SBCL, the
 parinfer wasm tests, the TypeScript tests, and the WebKit end-to-end tests.
 Add `--network` to include the ocicl test, which downloads from `ghcr.io`.

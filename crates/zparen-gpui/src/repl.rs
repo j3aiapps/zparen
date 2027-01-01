@@ -34,6 +34,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use zparen_core::ops::Op;
+use zparen_core::session::Runtime;
 use zparen_core::swank::{ChannelMessage, Event, Thread};
 use zparen_core::workbench::Request;
 
@@ -120,6 +121,8 @@ pub struct Repl {
     /// The project's folder, which Racket's module names are shown from.
     pub project: Option<PathBuf>,
     dialect: Dialect,
+    /// The Lisp that ran last.
+    runtime: Runtime,
     /// The place in the history shown in the input, and what was typed before.
     recalled: Option<(usize, String)>,
     /// Requests that evaluate and have not answered.
@@ -211,6 +214,7 @@ impl Repl {
             package,
             project: None,
             dialect: Dialect::CommonLisp,
+            runtime: Runtime::Sbcl,
             recalled: None,
             running: 0,
             asked: None,
@@ -322,6 +326,14 @@ impl Repl {
 
     pub fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    pub fn runtime(&self) -> Runtime {
+        self.runtime
+    }
+
+    pub fn set_runtime(&mut self, runtime: Runtime) {
+        self.runtime = runtime;
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -974,7 +986,8 @@ impl Repl {
         });
         let traces = self.traces.read(cx);
         let traced = |name: &str| traces.traces(name);
-        repl_menu::items(target, self.dialect, ix == INPUT, traced)
+        let sbcl = self.runtime == Runtime::Sbcl;
+        repl_menu::items(target, self.dialect, sbcl, ix == INPUT, traced)
             .into_iter()
             .fold(menu, |menu, item| match item {
                 Some((name, action)) => menu.menu(name, action),

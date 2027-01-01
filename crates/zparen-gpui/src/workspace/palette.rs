@@ -111,9 +111,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let common_lisp = self.common_lisp(cx);
+        let has = shortcuts::Has {
+            common_lisp: self.debugs(cx),
+            sbcl: self.on_sbcl(cx),
+            disassembles: self.disassembles(cx),
+        };
         let plugins = self.plugins.read(cx).commands().to_vec();
-        let view = cx.new(|cx| Shortcuts::new(common_lisp, &plugins, window, cx));
+        let view = cx.new(|cx| Shortcuts::new(has, &plugins, window, cx));
         self.open_overlay(view, None, None, window, cx);
     }
 
@@ -186,10 +190,6 @@ impl Workspace {
         };
         let items = found.unwrap_or_default().into_iter().map(item).collect();
         self.open_palette(Mode::Definitions, items, window, cx);
-    }
-
-    fn common_lisp(&self, cx: &App) -> bool {
-        self.repl.read(cx).dialect() == Dialect::CommonLisp
     }
 
     /// The commands of the palette. Those of a part that is not there now are left out.
@@ -269,7 +269,7 @@ impl Workspace {
             run("Clear REPL", Box::new(ClearRepl)),
             run("Search REPL History", Box::new(SearchHistory)),
         ]);
-        if self.common_lisp(cx) {
+        if self.debugs(cx) {
             all.push(run("Toggle Inspector", Box::new(ToggleInspector)));
         }
         all.push(run("Toggle Documentation", Box::new(ToggleDocs)));

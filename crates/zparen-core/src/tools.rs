@@ -4,6 +4,7 @@
 
 use crate::ops::{Op, Reply, SourceLocation, TestNode, TestStatus, XrefKind};
 use crate::project::{DepManager, ProjectLanguage};
+use crate::session::Runtime;
 use crate::swank::{Connection, Debugger, Event, Thread};
 use crate::workbench::{AppEvent, Request, Response, SessionState, SystemTask, Workbench};
 use serde_json::{Map, Value, json};
@@ -591,10 +592,8 @@ async fn list_packages(wb: Arc<Workbench>) -> Result<String, String> {
 async fn project_info(wb: Arc<Workbench>) -> Result<String, String> {
     let status = wb.status().await;
     let session = match &status.session {
-        SessionState::Ready { pid, version, .. } => match status.project.as_ref().map(|p| p.language) {
-            Some(ProjectLanguage::Racket | ProjectLanguage::Chez) => format!("running, {version}, pid {pid}"),
-            _ => format!("running, SBCL {version}, pid {pid}"),
-        },
+        SessionState::Ready { pid, version, runtime: Runtime::Sbcl, .. } => format!("running, SBCL {version}, pid {pid}"),
+        SessionState::Ready { pid, version, .. } => format!("running, {version}, pid {pid}"),
         SessionState::Starting => "starting".into(),
         SessionState::Stopped => "stopped".into(),
         SessionState::Failed { message } => format!("failed: {message}"),

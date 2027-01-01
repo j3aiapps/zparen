@@ -341,7 +341,7 @@ with the effects its hooks asked for."
   (let ((notes '()) (errors '()))
     (dolist (c *checks*)
       (reporting ((check-owner c) (format nil "check ~(~a~)" (check-name c)) errors)
-        (sb-ext:with-timeout 0.5
+        (zparen-lisp:with-timeout 0.5
           (dolist (n (funcall (check-function c) file text))
             (push (list* :message (format nil "~a [~(~a~)]" (getf n :message) (check-name c)) n) notes)))))
     (dolist (e errors) (push (list :start 0 :end 0 :message e :severity :warning) notes))
@@ -350,8 +350,8 @@ with the effects its hooks asked for."
 ;;; Hooks on what happens inside Lisp.
 
 (defun wrap (name function)
-  (unless (sb-int:encapsulated-p name 'plugin-hooks)
-    (sb-int:encapsulate name 'plugin-hooks function)))
+  (unless (zparen-lisp:wrapped-p name 'plugin-hooks)
+    (zparen-lisp:wrap-function name 'plugin-hooks function)))
 
 (defmacro safely (&body body)
   "BODY, the hook-running part of a wrapper, whose own mistakes must not stop
@@ -455,5 +455,5 @@ init.lisp or an ASDF system named after the folder."
   (manifest))
 
 (defun session-ready ()
-  (sb-thread:make-thread (lambda () (report (run-hooks :session-ready (namestring *default-pathname-defaults*))))
-                         :name "zparen plugin hooks"))
+  (zparen-lisp:spawn (lambda () (report (run-hooks :session-ready (namestring *default-pathname-defaults*))))
+                     "zparen plugin hooks"))

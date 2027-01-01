@@ -28,6 +28,34 @@ enum Does {
     Plugin(String, String),
 }
 
+/// What a command needs of the running Lisp.
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    Nothing,
+    CommonLisp,
+    Sbcl,
+    Disassembly,
+}
+
+/// What the running Lisp has.
+#[derive(Clone, Copy)]
+pub struct Has {
+    pub common_lisp: bool,
+    pub sbcl: bool,
+    pub disassembles: bool,
+}
+
+impl Has {
+    fn gives(self, needs: Needs) -> bool {
+        match needs {
+            Needs::Nothing => true,
+            Needs::CommonLisp => self.common_lisp,
+            Needs::Sbcl => self.sbcl,
+            Needs::Disassembly => self.disassembles,
+        }
+    }
+}
+
 /// A line of the list.
 pub struct Shortcut {
     label: String,
@@ -36,7 +64,7 @@ pub struct Shortcut {
     vim: &'static str,
     note: String,
     /// Whether only Common Lisp has it.
-    common_lisp: bool,
+    needs: Needs,
 }
 
 impl Shortcut {
@@ -47,7 +75,7 @@ impl Shortcut {
             does,
             vim: "",
             note: String::new(),
-            common_lisp: false,
+            needs: Needs::Nothing,
         }
     }
 
@@ -61,8 +89,16 @@ impl Shortcut {
         self
     }
 
-    fn common_lisp(mut self) -> Self {
-        self.common_lisp = true;
+    fn common_lisp(self) -> Self {
+        self.needs(Needs::CommonLisp)
+    }
+
+    fn sbcl(self) -> Self {
+        self.needs(Needs::Sbcl)
+    }
+
+    fn needs(mut self, needs: Needs) -> Self {
+        self.needs = needs;
         self
     }
 
@@ -272,24 +308,24 @@ pub fn all() -> Vec<Shortcut> {
             "Toggle a breakpoint on the line",
             Box::new(ToggleBreakpoint),
         )
-        .common_lisp()
+        .sbcl()
         .vim(",b")
         .note("or click the gutter"),
         run("Debugger", "Step into the next form", Box::new(StepInto))
-            .common_lisp()
+            .sbcl()
             .note("s in the debugger, as in SLIME"),
         run("Debugger", "Step over the next form", Box::new(StepOver))
-            .common_lisp()
+            .sbcl()
             .note("x in the debugger; otherwise F8 goes to the next problem"),
         run("Debugger", "Step out of the function", Box::new(StepOut))
-            .common_lisp()
+            .sbcl()
             .note("o in the debugger"),
         run(
             "Debugger",
             "Stop stepping and run on",
             Box::new(StepContinue),
         )
-        .common_lisp()
+        .sbcl()
         .note("c in the debugger"),
         Shortcut::new("Debugger", "Invoke a restart by number", Does::Keys("0-9")).common_lisp(),
         part("Debugger", "Abort to top level", "q"),
@@ -300,11 +336,11 @@ pub fn all() -> Vec<Shortcut> {
             "Trace the function, or stop tracing it",
             Box::new(ToggleTrace),
         )
-        .common_lisp()
+        .sbcl()
         .vim(",t")
         .note("calls show in the Trace panel"),
         run("Tools", "Profile the form", Box::new(ProfileForm))
-            .common_lisp()
+            .sbcl()
             .vim(",p")
             .note("the selection, or the top-level form"),
         run(
@@ -312,9 +348,9 @@ pub fn all() -> Vec<Shortcut> {
             "Start or stop profiling every thread",
             Box::new(ToggleProfiling),
         )
-        .common_lisp(),
+        .sbcl(),
         run("Tools", "Disassemble the function", Box::new(Disassemble))
-            .common_lisp()
+            .needs(Needs::Disassembly)
             .vim(",d")
             .note(if MAC {
                 "⌥⌘D is the system's Dock shortcut"
@@ -465,19 +501,14 @@ pub struct Shortcuts {
 }
 
 impl Shortcuts {
-    pub fn new(
-        common_lisp: bool,
-        plugins: &[Command],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(has: Has, plugins: &[Command], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         Self {
             _filter: cx.observe(&filter, |_, _, cx| cx.notify()),
             filter,
             rows: all()
                 .into_iter()
-                .filter(|s| common_lisp || !s.common_lisp)
+                .filter(|s| has.gives(s.needs))
                 .chain(plugins.iter().filter_map(of_plugin))
                 .map(|s| Row::of(s, cx))
                 .collect(),

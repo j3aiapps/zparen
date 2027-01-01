@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use zparen_core::workbench::{AppEvent, Request, Response};
+use zparen_core::workbench::{AppEvent, CommonLisp, Request, Response};
 
 /// The core's name for the task that installs SBCL.
 const INSTALL: &str = "install sbcl";
@@ -31,6 +31,8 @@ enum Install {
 pub struct Welcome {
     /// No SBCL was found. Until the core answers, the view does not say so.
     no_sbcl: bool,
+    /// The Lisp that projects run on.
+    lisp: CommonLisp,
     install: Install,
     output: String,
     error: Option<SharedString>,
@@ -50,6 +52,7 @@ impl Welcome {
         let settings = cx.observe_global::<Settings>(|_, cx| cx.notify());
         let this = Self {
             no_sbcl: false,
+            lisp: CommonLisp::Sbcl,
             install: Install::Idle,
             output: String::new(),
             error: None,
@@ -78,9 +81,10 @@ impl Welcome {
     fn look_for_sbcl(&self, cx: &mut Context<Self>) {
         let reply = core::request(Request::LispOptions, cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Response::LispOptions { sbcl, .. }) = reply.await {
+            if let Ok(Response::LispOptions { options, sbcl, .. }) = reply.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.no_sbcl = sbcl.is_none();
+                    this.lisp = options.common_lisp;
+                    this.no_sbcl = this.lisp == CommonLisp::Sbcl && sbcl.is_none();
                     cx.notify();
                 });
             }
@@ -299,11 +303,10 @@ impl Welcome {
             .items_center()
             .gap_3()
             .child(div().text_2xl().font_semibold().child("ZParen"))
-            .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child("A live Common Lisp workbench on SBCL."),
-            )
+            .child(div().text_color(theme.muted_foreground).child(format!(
+                "A live Common Lisp workbench on {}.",
+                self.lisp.runtime().name()
+            )))
             .child(
                 h_flex()
                     .gap_2()

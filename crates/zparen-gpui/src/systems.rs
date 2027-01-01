@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zparen_core::ops::{Op, Reply};
 use zparen_core::project::{DepManager, Project, ProjectLanguage};
+use zparen_core::session::Runtime;
 use zparen_core::workbench::{
     AppEvent, Dependency, ImageInfo, Request, Response, SessionState, SystemInfo,
 };
@@ -192,6 +193,12 @@ impl Systems {
     /// Whether the project can have systems.
     pub fn able(&self) -> bool {
         self.able
+    }
+
+    /// Whether the project's Lisp saves startup images. Until one runs, the answer is SBCL's.
+    pub fn saves_images(&self) -> bool {
+        let sbcl = Runtime::Sbcl.name();
+        self.able && self.runtime.as_ref().is_none_or(|(name, _)| *name == sbcl)
     }
 
     pub fn dependencies(&self) -> &[Dependency] {
@@ -369,14 +376,9 @@ impl Systems {
         match event {
             AppEvent::Status(status) => {
                 self.runtime = match &status.session {
-                    SessionState::Ready { version, .. } => {
-                        let name = match self.language {
-                            ProjectLanguage::CommonLisp => "SBCL",
-                            ProjectLanguage::Chez => "Chez Scheme",
-                            ProjectLanguage::Racket => "Racket",
-                        };
-                        Some((name, version_number(version).into()))
-                    }
+                    SessionState::Ready {
+                        version, runtime, ..
+                    } => Some((runtime.name(), version_number(version).into())),
                     _ => None,
                 };
                 cx.notify();
@@ -590,12 +592,14 @@ impl Systems {
         let root = self.root.clone();
         let reply = core::request(Request::Image, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Response::Image { image }) = reply.await else {
-                return;
+            // A Lisp that saves no images answers with an error.
+            let image = match reply.await {
+                Ok(Response::Image { image }) => Some(image),
+                _ => None,
             };
             this.update(cx, |this, cx| {
                 if this.root == root {
-                    this.image = Some(image);
+                    this.image = image;
                     then(this, cx);
                     cx.notify();
                 }

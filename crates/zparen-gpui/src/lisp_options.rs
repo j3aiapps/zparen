@@ -10,21 +10,34 @@ use gpui_kit::component::setting::{
 };
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::*;
-use zparen_core::workbench::{LispOptions, Request, Response};
+use zparen_core::workbench::{CommonLisp, LispOptions, Request, Response};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Program {
     Sbcl,
+    Ccl,
+    Ecl,
     Chez,
     Racket,
 }
 
-const PROGRAMS: [Program; 3] = [Program::Sbcl, Program::Chez, Program::Racket];
+const PROGRAMS: [Program; 5] = [
+    Program::Sbcl,
+    Program::Ccl,
+    Program::Ecl,
+    Program::Chez,
+    Program::Racket,
+];
+
+/// The Lisps that a Common Lisp project can run on, by the name that the menu shows.
+const COMMON_LISPS: [CommonLisp; 3] = [CommonLisp::Sbcl, CommonLisp::Ccl, CommonLisp::Ecl];
 
 impl Program {
     fn title(self) -> &'static str {
         match self {
             Program::Sbcl => "SBCL",
+            Program::Ccl => "Clozure CL",
+            Program::Ecl => "ECL",
             Program::Chez => "Chez Scheme",
             Program::Racket => "Racket",
         }
@@ -33,6 +46,8 @@ impl Program {
     fn name(self) -> &'static str {
         match self {
             Program::Sbcl => "sbcl",
+            Program::Ccl => "ccl",
+            Program::Ecl => "ecl",
             Program::Chez => "chez",
             Program::Racket => "racket",
         }
@@ -41,6 +56,8 @@ impl Program {
     fn package(self) -> &'static str {
         match self {
             Program::Sbcl => "sbcl",
+            Program::Ccl => "clozure-cl",
+            Program::Ecl => "ecl",
             Program::Chez => "chezscheme",
             Program::Racket => "minimal-racket",
         }
@@ -49,6 +66,8 @@ impl Program {
     fn path(self, options: &mut LispOptions) -> &mut String {
         match self {
             Program::Sbcl => &mut options.sbcl,
+            Program::Ccl => &mut options.ccl,
+            Program::Ecl => &mut options.ecl,
             Program::Chez => &mut options.chez,
             Program::Racket => &mut options.racket,
         }
@@ -70,15 +89,15 @@ pub struct LispOptionsPage {
     /// None until the core answers.
     options: Option<LispOptions>,
     /// The programs that ZParen starts now, as in [`PROGRAMS`].
-    found: [Option<String>; 3],
+    found: [Option<String>; 5],
     /// Why the bundled SBCL runs in place of the installed one.
     sbcl_note: Option<String>,
     /// Paths as typed. Empty looks in the usual places.
-    boxes: [Entity<InputState>; 3],
+    boxes: [Entity<InputState>; 5],
     error: Option<SharedString>,
     /// Options go to the core one after the other.
     saving: Option<Task<()>>,
-    _events: [Subscription; 3],
+    _events: [Subscription; 5],
 }
 
 impl LispOptionsPage {
@@ -115,7 +134,7 @@ impl LispOptionsPage {
         .detach_and_log_err(cx);
         Self {
             options: None,
-            found: [None, None, None],
+            found: Default::default(),
             sbcl_note: None,
             boxes,
             error: None,
@@ -130,12 +149,14 @@ impl LispOptionsPage {
                 options,
                 sbcl,
                 sbcl_note,
+                ccl,
+                ecl,
                 chez,
                 racket,
             }) => {
                 self.options.get_or_insert(options);
                 self.sbcl_note = sbcl_note;
-                self.found = [sbcl, chez, racket];
+                self.found = [sbcl, ccl, ecl, chez, racket];
             }
             Ok(_) => {}
             Err(message) => self.error = Some(message.into()),
@@ -258,6 +279,38 @@ fn switch(
         .description(about)
 }
 
+/// Chooses the Lisp that Common Lisp projects run on.
+fn common_lisp_item(page: &Entity<LispOptionsPage>) -> SettingItem {
+    let (shown, changed) = (page.clone(), page.clone());
+    let names = COMMON_LISPS.map(|lisp| {
+        let name = SharedString::from(lisp.runtime().name());
+        (name.clone(), name)
+    });
+    let get = move |cx: &App| {
+        let options = shown.read(cx).options.as_ref();
+        options
+            .map_or(CommonLisp::Sbcl, |o| o.common_lisp)
+            .runtime()
+            .name()
+            .into()
+    };
+    let set = move |name: SharedString, cx: &mut App| {
+        let mut lisps = COMMON_LISPS.into_iter();
+        if let Some(lisp) = lisps.find(|l| name == l.runtime().name()) {
+            changed.update(cx, |page, cx| page.change(|o| o.common_lisp = lisp, cx));
+        }
+    };
+    let default = SharedString::from(CommonLisp::Sbcl.runtime().name());
+    SettingItem::new(
+        "Common Lisp",
+        SettingField::dropdown(names.into(), get, set).default_value(default),
+    )
+    .description(
+        "The Lisp that runs Common Lisp projects. Breakpoints, stepping, traces, profiles and \
+         startup images need SBCL.",
+    )
+}
+
 fn restart_item(page: &Entity<LispOptionsPage>, cx: &App) -> SettingItem {
     let error = page.read(cx).error.clone();
     SettingItem::render(move |_, _, cx| {
@@ -316,6 +369,7 @@ pub fn groups(page: &Entity<LispOptionsPage>, pages: SettingPage, cx: &App) -> S
         .group(
             SettingGroup::new()
                 .title("Programs")
+                .item(common_lisp_item(page))
                 .items(PROGRAMS.map(|program| program_item(page, program, cx))),
         )
         .group(SettingGroup::new().title("Starting SBCL").items([

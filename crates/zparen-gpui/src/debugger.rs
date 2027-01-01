@@ -120,6 +120,8 @@ pub struct DebuggerPanel {
     focus: FocusHandle,
     pub root: Option<PathBuf>,
     pub dialect: Dialect,
+    /// Whether a frame can restart or return a value, as in SBCL.
+    leaves_frames: bool,
     /// The project is the Lisp course, which has a lesson on restarts.
     pub lisp_course: bool,
     /// The REPL's package, which forms are read in.
@@ -155,11 +157,27 @@ fn step_form(condition: &str) -> String {
         .to_string()
 }
 
+const FRAME_FORM: &str = "Evaluate in this frame, or a value to return…";
+
 impl DebuggerPanel {
+    /// Follows the running Lisp. Only SBCL's frames restart or return a value.
+    pub fn set_leaves_frames(&mut self, leaves: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaves_frames == leaves {
+            return;
+        }
+        self.leaves_frames = leaves;
+        let hint = if leaves {
+            FRAME_FORM
+        } else {
+            "Evaluate in this frame…"
+        };
+        self.form
+            .update(cx, |form, cx| form.set_placeholder(hint, window, cx));
+        cx.notify();
+    }
+
     pub fn new(package: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let form = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Evaluate in this frame, or a value to return…")
-        });
+        let form = cx.new(|cx| InputState::new(window, cx).placeholder(FRAME_FORM));
         let value = cx.new(|cx| {
             InputState::new(window, cx).placeholder("A Lisp form, such as 42 or (list 1 2)")
         });
@@ -191,6 +209,7 @@ impl DebuggerPanel {
             focus: cx.focus_handle(),
             root: None,
             dialect: Dialect::CommonLisp,
+            leaves_frames: true,
             package,
             _events,
         }
@@ -631,6 +650,7 @@ impl DebuggerPanel {
     }
 
     fn render_help(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let leaves_frames = self.leaves_frames;
         let panel = cx.weak_entity();
         let course = self.lisp_course.then(|| panel.clone());
         Popover::new("debugger-help")
@@ -688,13 +708,20 @@ impl DebuggerPanel {
                     ))
                     .child(topic(
                         "Frames",
-                        "They are the calls that led here, the innermost first. Yours show, and SBCL's \
+                        "They are the calls that led here, the innermost first. Yours show, and Lisp's \
                          fold. Click one to see its values, and to evaluate a form with them.",
                     ))
                     .child(topic(
                         "Fix and go on",
-                        "Change the function and compile it. Restart frame then runs the new code from \
-                         that call.",
+                        match leaves_frames {
+                            true => {
+                                "Change the function and compile it. Restart frame then runs the new \
+                                 code from that call."
+                            }
+                            false => {
+                                "Change the function and compile it. Then choose Run the input again."
+                            }
+                        },
                     ))
                     .child(topic(
                         "Levels",
@@ -1323,7 +1350,7 @@ impl DebuggerPanel {
                         }
                     })),
             )
-            .when(common_lisp, |row| {
+            .when(common_lisp && self.leaves_frames, |row| {
                 row.child(
                     Button::new("restart-frame")
                         .small()
@@ -1432,7 +1459,7 @@ impl DebuggerPanel {
                         .tooltip(if details {
                             "Show the plain-words view"
                         } else {
-                            "Show SBCL's own text: the whole condition, every restart and every frame"
+                            "Show Lisp's own text: the whole condition, every restart and every frame"
                         })
                         .on_click(|_, _, cx| {
                             settings::update(cx, |s| s.debugger_details = !s.debugger_details)

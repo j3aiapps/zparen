@@ -330,7 +330,10 @@ fn appearance_page(cx: &App) -> SettingPage {
 
 fn lisp_page(options: &Entity<LispOptionsPage>, cx: &App) -> SettingPage {
     let systems = systems::current(cx);
-    let project = systems.as_ref().filter(|s| s.read(cx).able()).cloned();
+    let project = systems
+        .as_ref()
+        .filter(|s| s.read(cx).saves_images())
+        .cloned();
     let image = project.map(|systems| {
         SettingItem::render(move |_, _, cx| {
             systems.update(cx, |systems, cx| systems.render_image_setting(cx))

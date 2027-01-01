@@ -5,7 +5,7 @@
 // as it is, since parinfer holds those parens while you type there.
 
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, RangeSetBuilder } from "@codemirror/state";
+import { type EditorState, RangeSetBuilder, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import { useSettings } from "../settings";
@@ -14,7 +14,7 @@ import { run_parinfer } from "./parinfer/pkg/parinfer_wasm.js";
 import { regionOf } from "./region";
 
 /** The run of closing parens that ends each line in `from`..`to`, a trailing comment aside, as [from, to] ranges. */
-export function parenTrails(tree: Tree, text: { lineAt(pos: number): { number: number } }, from = 0, to = tree.length): [number, number][] {
+export function parenTrails(tree: Tree, text: Pick<Text, "lineAt" | "sliceString">, from = 0, to = tree.length): [number, number][] {
   const out: [number, number][] = [];
   let line = -1;
   let start = -1;
@@ -35,7 +35,8 @@ export function parenTrails(tree: Tree, text: { lineAt(pos: number): { number: n
         line = at;
       }
       if (n.name.startsWith("Close")) {
-        if (start < 0) start = n.from;
+        // A quote with nothing after it has no node of its own.
+        if (start < 0 || text.sliceString(end, n.from).trim()) start = n.from;
         end = n.to;
       } else if (n.name !== "Comment" && n.name !== "BlockComment") start = -1;
     },
