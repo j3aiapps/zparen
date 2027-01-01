@@ -1,9 +1,11 @@
 name: Release
 
-# Runs only for a pushed version tag. The build job checks everything and
-# builds the app without any secret. The linux job builds the x86-64 .deb, .rpm
-# and AppImage on Ubuntu 24.04, so they run with glibc 2.39 or later. The sign job runs only after approval in
-# the release environment, and gives the Developer ID certificate to Apple's
+# Makes a release for a pushed version tag. Started by hand, it only checks and
+# builds: the sign job, which publishes, needs the pushed tag. The build job checks
+# and builds the native app (crates/zparen-gpui) without any secret. The linux
+# job builds its x86-64 .deb, .rpm and AppImage on Ubuntu 24.04, so they run
+# with glibc 2.39 or later. The sign job runs only after approval in the
+# release environment, and gives the Developer ID certificate to Apple's
 # tools and scripts/sign.sh alone: no npm or cargo code runs next to it. The
 # App Store Connect key that notarizes the disk image is used in that job too.
 #
@@ -16,25 +18,27 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # For scripts/bundle-clcs.sh, which uses no packages.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.12.1
-          cache: npm
       - name: Tag matches the app version
+        if: github.ref_type == 'tag'
         run: |
-          version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          version=$(awk -F'"' '/^version = / {print $2; exit}' crates/zparen-gpui/Cargo.toml)
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, app version $version"; exit 1; }
       - name: Rust
-        run: rustup toolchain install 1.96.1 --profile minimal && rustup default 1.96.1
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - name: SBCL and Quicklisp
         run: |
           # Homebrew's SBCL is whatever is newest. It only compiles the one the app
@@ -50,16 +54,13 @@ jobs:
           # into one shared folder, so that happens once here.
           sbcl --non-interactive --load quicklisp.lisp --eval '(quicklisp-quickstart:install)' \
             --eval '(ql:quickload (list "alexandria" "fiveam" "parachute" "split-sequence"))'
-      - run: npm ci
-      - run: npx playwright install webkit
-      - run: scripts/verify.sh
-      # What a failed end-to-end test showed, and what each Lisp was doing.
+      - run: scripts/verify.sh --native
+      # What a failed window test showed, and what each Lisp was doing.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: failed-tests
-          path: e2e/.results/
-          include-hidden-files: true
+          path: target/tmp/window/
           if-no-files-found: ignore
           retention-days: 7
       - name: Build
@@ -67,14 +68,8 @@ jobs:
           ZPAREN_UPDATE_PUBKEY: ${{ vars.ZPAREN_UPDATE_PUBKEY }}
           ZPAREN_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
         run: |
-          config=$(python3 -c '
-          import json, os
-          c = {"bundle": {"macOS": {"signingIdentity": "-"}}}
-          if os.environ["ZPAREN_UPDATE_PUBKEY"]:
-              c["plugins"] = {"updater": {"pubkey": os.environ["ZPAREN_UPDATE_PUBKEY"], "endpoints": [os.environ["ZPAREN_UPDATE_URL"]]}}
-          print(json.dumps(c))')
-          npx tauri build --bundles app --config "$config"
-          tar -czf ZParen.app.tgz -C target/release/bundle/macos ZParen.app
+          scripts/bundle-gpui.sh
+          tar -czf ZParen.app.tgz -C target/gpui ZParen.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
@@ -88,37 +83,30 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # For scripts/bundle-clcs.sh, which uses no packages.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.12.1
-          cache: npm
       - name: Tag matches the app version
+        if: github.ref_type == 'tag'
         run: |
-          version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          version=$(awk -F'"' '/^version = / {print $2; exit}' crates/zparen-gpui/Cargo.toml)
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, app version $version"; exit 1; }
       - name: Rust
-        run: rustup toolchain install 1.96.1 --profile minimal && rustup default 1.96.1
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - name: Libraries
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev patchelf file
-      - run: npm ci
+          sudo apt-get install -y -qq clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+            libfreetype-dev libx11-xcb-dev libxcb1-dev rpm squashfs-tools patchelf file
       # bundle-sbcl.sh downloads SBCL's x86-64 Linux build and checks its SHA-256.
       - name: Build
         env:
           ZPAREN_UPDATE_PUBKEY: ${{ vars.ZPAREN_UPDATE_PUBKEY }}
           ZPAREN_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
         run: |
-          config=$(python3 -c '
-          import json, os
-          c = {}
-          if os.environ["ZPAREN_UPDATE_PUBKEY"]:
-              c["plugins"] = {"updater": {"pubkey": os.environ["ZPAREN_UPDATE_PUBKEY"], "endpoints": [os.environ["ZPAREN_UPDATE_URL"]]}}
-          print(json.dumps(c))')
-          npx tauri build --bundles deb,rpm,appimage --config "$config"
-          mkdir linux
-          cp target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm target/release/bundle/appimage/*.AppImage linux/
-          ls -l linux
+          scripts/package-linux.sh
+          mv target/gpui/linux linux
       # The packages must carry an SBCL that runs and the Community Spec, and the AppImage's libraries
       # must need no glibc newer than this runner's.
       - name: Check the packages
@@ -128,8 +116,14 @@ jobs:
           sbcl=squashfs-root/usr/lib/ZParen/sbcl
           SBCL_HOME=$sbcl/lib/sbcl $sbcl/bin/sbcl --noinform --non-interactive --no-userinit \
             --eval '(require :sb-introspect)' --eval '(format t "SBCL ~a in the AppImage~%" (lisp-implementation-version))'
-          dpkg-deb -c "$GITHUB_WORKSPACE"/linux/*.deb | grep -q 'usr/lib/ZParen/sbcl/bin/sbcl$'
-          dpkg-deb -c "$GITHUB_WORKSPACE"/linux/*.deb | grep -q 'usr/lib/ZParen/clcs/symbols.json$'
+          dpkg-deb -c "$GITHUB_WORKSPACE"/linux/*.deb > deb.txt
+          rpm -qpl "$GITHUB_WORKSPACE"/linux/*.rpm > rpm.txt
+          for list in deb.txt rpm.txt; do
+            grep -q 'usr/lib/ZParen/sbcl/bin/sbcl$' "$list"
+            grep -q 'usr/lib/ZParen/clcs/symbols.json$' "$list"
+          done
+          ldd squashfs-root/usr/bin/zparen > libraries.txt
+          if grep 'not found' libraries.txt; then exit 1; fi
           [ -f squashfs-root/usr/lib/ZParen/clcs/pages/nconc.html ]
           newest=$(find squashfs-root -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec objdump -T {} + 2>/dev/null \
             | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
@@ -142,6 +136,7 @@ jobs:
           retention-days: 7
 
   sign:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, linux]
     runs-on: macos-15
     timeout-minutes: 30

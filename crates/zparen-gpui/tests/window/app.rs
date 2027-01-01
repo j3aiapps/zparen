@@ -413,6 +413,27 @@ impl App {
     }
 }
 
+impl App {
+    /// Writes what the threads of the app and of each Lisp are doing. A Lisp that hangs says
+    /// nothing itself.
+    fn sample(&self, folder: &Path) {
+        let app = self.process.id().to_string();
+        let lisps = Command::new("pgrep").args(["-P", &app]).output();
+        let lisps = lisps.map(|found| String::from_utf8_lossy(&found.stdout).into_owned());
+        for process in std::iter::once(&*app).chain(lisps.unwrap_or_default().lines()) {
+            let file = folder.join(format!("{}-{process}.txt", self.name));
+            // One that ended meanwhile has no sample, and the others still do.
+            let sampled = Command::new("sample")
+                .args([process, "1", "-file"])
+                .arg(&file)
+                .output();
+            if sampled.is_ok_and(|sampled| sampled.status.success()) {
+                eprintln!("Its threads: {}", file.display());
+            }
+        }
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         if std::thread::panicking() {
@@ -426,6 +447,9 @@ impl Drop for App {
                 eprintln!("The window: {}", picture.display());
             }
             eprintln!("The app said:\n{}", self.data.read("stderr.txt"));
+            if cfg!(target_os = "macos") {
+                self.sample(&folder);
+            }
         }
         // It ends its Lisp when it quits.
         writeln!(self.commands, "quit").ok();

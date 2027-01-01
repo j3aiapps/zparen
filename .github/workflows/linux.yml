@@ -1,7 +1,8 @@
 name: Linux
 
-# Builds the Rust core, the dev server and the app's Linux code, and runs the
-# core's tests against a real SBCL. The app is not packaged here yet.
+# Builds the Rust core, the dev server and both apps' Linux code, and runs the
+# core's and the native app's tests against a real SBCL. release.yml packages
+# the native app.
 on:
   pull_request:
   push:
@@ -26,7 +27,7 @@ jobs:
           node-version: 26.12.1
           cache: npm
       - name: Rust
-        run: rustup toolchain install 1.96.1 --profile minimal && rustup default 1.96.1
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       # Homebrew's SBCL is the newest, so these tests show when a new SBCL breaks
       # ZParen. The releases bundle versions of their own.
       - name: SBCL and Quicklisp
@@ -55,7 +56,49 @@ jobs:
       - name: TypeScript
         run: npx tsc --noEmit -p . && npx vitest run
 
-  # The job above has the newest SBCL. These are the oldest that ZParen supports,
+  # The native app, with its windows on a virtual display and a software renderer.
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - name: Libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+            libfreetype-dev libx11-xcb-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers xvfb openbox fonts-dejavu dbus-x11
+      - name: SBCL and Quicklisp
+        run: |
+          scripts/bundle-sbcl.sh
+          echo "$PWD/src-tauri/sbcl/bin" >> "$GITHUB_PATH"
+          echo "SBCL_HOME=$PWD/src-tauri/sbcl/lib/sbcl" >> "$GITHUB_ENV"
+          curl -fsSLO https://beta.quicklisp.org/quicklisp.lisp
+          SBCL_HOME=src-tauri/sbcl/lib/sbcl src-tauri/sbcl/bin/sbcl --non-interactive --load quicklisp.lisp \
+            --eval '(quicklisp-quickstart:install)' --eval '(ql:quickload (list "alexandria" "fiveam" "parachute" "split-sequence"))'
+      - name: Unit tests
+        run: cargo test --locked -p zparen-gpui
+      - name: Window tests
+        timeout-minutes: 30
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 700 "$XDG_RUNTIME_DIR"
+          Xvfb :7 -screen 0 1600x1000x24 &
+          export DISPLAY=:7
+          sleep 1
+          openbox &
+          cargo test --locked -p zparen-gpui --features driver --test window -- --test-threads=2
+      # What a failed window test showed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: failed-tests
+          path: target/tmp/window/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The jobs above have the newest SBCL or the bundled one. These are the oldest that ZParen supports,
   # which the Linux app bundles, and the one the Mac app bundles. They are SBCL's own
   # builds, and the hash is the .tar's SHA-256 from the release's signed
   # sbcl-<version>-crhodes.asc.
@@ -74,7 +117,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust
-        run: rustup toolchain install 1.96.1 --profile minimal && rustup default 1.96.1
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - name: SBCL and Quicklisp
         env:
           VERSION: ${{ matrix.version }}

@@ -1,11 +1,21 @@
 //! The main window opens at the size and place it had when ZParen last quit.
 //! `window.json` in the data folder has them. The Tauri app reads the same file.
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const DEFAULT_SIZE: (f32, f32) = (1400., 900.);
+
+/// What ZParen's windows have in common.
+pub fn options() -> WindowOptions {
+    WindowOptions {
+        // A Linux desktop finds the icon and the name in ZParen.desktop with it.
+        app_id: Some("zparen".into()),
+        ..TitleBar::window_options()
+    }
+}
 
 /// A window's place and size in points. The place is from the top left of its display.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -310,7 +310,7 @@ impl Workspace {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: window.display(cx).map(|display| display.id()),
             window_min_size: Some(size(px(280.), px(200.))),
-            ..TitleBar::window_options()
+            ..window_state::options()
         };
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title(title);

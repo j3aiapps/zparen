@@ -8,6 +8,7 @@ use crate::profiles_page::{self, ProfilesPage};
 use crate::settings::{self, Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, Settings};
 use crate::systems;
 use crate::themes::{self, Kind, Themes};
+use crate::window_state;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage,
@@ -79,7 +80,7 @@ fn open_at(page: Option<usize>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(860.), px(640.)), cx)),
         window_min_size: Some(size(px(640.), px(420.))),
-        ..TitleBar::window_options()
+        ..window_state::options()
     };
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("Settings");

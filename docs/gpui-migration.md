@@ -117,8 +117,9 @@ and matches the current app. Differences are listed at the end.
   display and a software renderer. 49 window tests run there; the update and theme tests are only for a Mac
 - [ ] Linux, not yet tried: Wayland, a real screen and graphics card, input methods, Ubuntu 24.04, which the releases build
   on, and the packages (.deb, .rpm, AppImage)
-- [ ] The native app does not build with Rust 1.96.1, which `linux.yml` and `release.yml` use: GPUI needs a newer one. It
-  builds with 1.100.1. The older versions between are not tried
+- [x] `linux.yml` and `release.yml` use Rust 1.100.1, as GPUI does not build with 1.96.1
+- [x] `release.yml` builds and checks the native app, and `scripts/package-linux.sh` makes its .deb, .rpm and AppImage
+  - Not yet tried: the workflows on GitHub. Its Mac may have no graphics card for the window tests
 - [x] App bundle with SBCL, the Community Spec, the icon and the menus: `scripts/bundle-gpui.sh`. The current app has no
   file associations, so neither has this one
   - Not yet tried: About, Hide, Minimize, Zoom, Full Screen and the Edit menu (the driver cannot use the menu bar), ⌘W in

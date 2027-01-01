@@ -86,7 +86,6 @@ mod welcome;
 mod window_state;
 mod workspace;
 
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use workspace::Workspace;
 
@@ -129,7 +128,7 @@ fn main() {
                 window_bounds: Some(bounds),
                 display_id,
                 window_min_size: Some(size(px(720.), px(480.))),
-                ..TitleBar::window_options()
+                ..window_state::options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Workspace::new(project, window, cx))

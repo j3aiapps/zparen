@@ -1,12 +1,13 @@
 # The native UI
 
 `crates/zparen-gpui` is ZParen's UI on [GPUI Kit](https://github.com/longbridge/gpui-kit).
-It runs `zparen-core` in the same process. The Tauri app does not use it.
+It runs `zparen-core` in the same process. The releases have this app. The earlier Tauri app does not use it.
 
     cargo run -p zparen-gpui -- path/to/project
 
 `scripts/bundle-gpui.sh` builds the Mac app into `target/gpui/ZParen.app`, with an SBCL, the Community Spec and an ad hoc
 signature. The version comes from `crates/zparen-gpui/Cargo.toml`. `scripts/sign.sh` signs the app for others.
+`scripts/package-linux.sh` makes the Linux packages. See [Develop and release](development.md).
 
 ## Parts
 
