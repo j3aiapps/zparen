@@ -29,7 +29,7 @@ const OAUTH_BETA: &str = "oauth-2025-04-20";
 const MAX_TOKENS: u32 = 64000;
 const MAX_TOOL_ROUNDS: usize = 40;
 
-const SYSTEM: &str = "You are the assistant inside ZParen, a Common Lisp IDE on SBCL. You work in the user's \
+const SYSTEM: &str = "You are the assistant inside ZParen, a Common Lisp IDE. Its Lisp is SBCL unless project_info names another. You work in the user's \
 running Lisp image through tools, while the user watches and edits the same image. Inspect before you change: read \
 files, describe symbols and evaluate small experiments to ground your answers. Define or fix code with compile_form, \
 so compiler notes come back to you. When the debugger opens, read it with debugger_state and choose a restart with \

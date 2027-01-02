@@ -21,8 +21,8 @@ ending in :RECORDING so that it is true before the first capture.")
 (defun wrap (symbol capture &key outermost)
   "Wraps the function named SYMBOL so a run calls CAPTURE with its values.
 With OUTERMOST, calls made inside another such call are not captured."
-  (when (and symbol (fboundp symbol) (not (sb-int:encapsulated-p symbol 'zparen-tests)))
-    (sb-int:encapsulate symbol 'zparen-tests
+  (when (and symbol (fboundp symbol) (not (zparen-lisp:wrapped-p symbol 'zparen-tests)))
+    (zparen-lisp:wrap-function symbol 'zparen-tests
                         (lambda (f &rest args)
                           (let* ((nested (and outermost *inside*))
                                  (values (let ((*inside* (or *inside* outermost)))
@@ -263,7 +263,7 @@ tests whose parent test is not in the report."
                  (asdf:parent-component (mapc #'walk (asdf:component-children c)))
                  (asdf:cl-source-file (push c files)))))
       (dolist (name (asdf:registered-systems))
-        (let ((s (asdf:registered-system name)))
+        (let ((s (asdf::registered-system name)))
           (when (and s asd (equal (asdf:system-source-file s) asd))
             (walk s)))))
     files))

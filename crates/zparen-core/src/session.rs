@@ -1,27 +1,51 @@
 use crate::sexp::Sexp;
 use crate::swank::{Connection, Event, Thread};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use ts_rs::TS;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
 
 /// The Lisp a session runs on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub enum Runtime {
     #[default]
     Sbcl,
+    /// Clozure CL.
+    Ccl,
+    Ecl,
     Chez,
     Racket,
 }
 
 impl Runtime {
+    pub fn is_common_lisp(self) -> bool {
+        matches!(self, Runtime::Sbcl | Runtime::Ccl | Runtime::Ecl)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Runtime::Sbcl => "SBCL",
+            Runtime::Ccl => "Clozure CL",
+            Runtime::Ecl => "ECL",
+            Runtime::Chez => "Chez Scheme",
+            Runtime::Racket => "Racket",
+        }
+    }
+
     /// A form whose value names the Lisp and its version.
     pub fn version_form(self) -> &'static str {
         match self {
             Runtime::Sbcl => "(lisp-implementation-version)",
+            // "Version 1.14 darwinarm64"
+            Runtime::Ccl => "(cl:let ((v (cl:lisp-implementation-version))) (cl:format cl:nil \"Clozure CL ~a\" (cl:subseq v 8 (cl:position #\\Space v :start 8))))",
+            Runtime::Ecl => "(cl:format cl:nil \"ECL ~a\" (cl:lisp-implementation-version))",
             Runtime::Chez => "(scheme-version)",
             Runtime::Racket => "(string-append \"Racket v\" (version))",
         }
@@ -32,6 +56,10 @@ impl Runtime {
 pub struct SessionConfig {
     pub runtime: Runtime,
     pub sbcl: PathBuf,
+    /// The Clozure CL program, for `Runtime::Ccl`.
+    pub ccl: PathBuf,
+    /// The ECL program, for `Runtime::Ecl`.
+    pub ecl: PathBuf,
     /// The Chez Scheme program, for `Runtime::Chez`.
     pub chez: PathBuf,
     /// The Racket program, for `Runtime::Racket`.
@@ -55,8 +83,43 @@ pub struct SessionConfig {
     pub dynamic_space_mb: Option<u32>,
     /// Compile development code at debug 3, so stepping and locals work.
     pub debug_code: bool,
+    /// The compiler levels a profile sets. `debug_code` holds a debug level of 3.
+    pub levels: Levels,
+    /// More arguments for the session's Lisp.
+    pub args: Vec<String>,
+    /// Environment variables for each Lisp that runs the project's code.
+    pub env: Vec<(String, String)>,
     /// A saved image to start from instead of ZParen's cached core.
     pub core: Option<PathBuf>,
+}
+
+/// The compiler's levels, 0 to 3. A level that is not set stays Lisp's own.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, TS, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct Levels {
+    pub debug: Option<u8>,
+    pub speed: Option<u8>,
+    pub safety: Option<u8>,
+}
+
+impl Levels {
+    fn set(&self) -> impl Iterator<Item = (&'static str, u8)> {
+        [("debug", self.debug), ("speed", self.speed), ("safety", self.safety)].into_iter().filter_map(|(name, n)| Some((name, n?)))
+    }
+
+    /// Such as `-speed2-safety0`; empty when no level is set.
+    pub fn key(&self) -> String {
+        self.set().map(|(name, n)| format!("-{name}{n}")).collect()
+    }
+
+    /// The optimization qualities to proclaim. Above speed 1 SBCL notes every
+    /// place it could not optimize, dependencies included. Speed 2 leaves most of those
+    /// notes to code that asks for speed 3 itself.
+    pub fn qualities(&self) -> String {
+        let quiet = (self.speed == Some(2)).then(|| "#+sbcl (sb-ext:inhibit-warnings 2)".to_string());
+        self.set().map(|(name, n)| format!("(cl:{name} {n})")).chain(quiet).collect::<Vec<_>>().join(" ")
+    }
 }
 
 impl SessionConfig {
@@ -95,6 +158,37 @@ impl SessionConfig {
         }
     }
 
+    /// The program of the Common Lisp this config runs.
+    pub fn program(&self) -> &Path {
+        match self.runtime {
+            Runtime::Ccl => &self.ccl,
+            Runtime::Ecl => &self.ecl,
+            _ => &self.sbcl,
+        }
+    }
+
+    fn environment(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.env.iter().map(|(name, value)| (name, value))
+    }
+
+    /// A command that runs this config's SBCL on the project's code, with the profile's environment.
+    pub fn project_command(&self) -> Command {
+        let mut cmd = self.sbcl_command();
+        cmd.envs(self.environment());
+        cmd
+    }
+
+    /// Names how a session compiles. Fasls and startup images made in another way are kept apart by it.
+    pub fn compile_key(&self) -> String {
+        let base = if self.debug_code { "debug" } else { "plain" };
+        format!("{base}{}", self.levels.key())
+    }
+
+    /// The arguments of `zparen::compile-as-session`.
+    pub fn compile_arguments(&self) -> String {
+        format!("{} '({}) {:?}", if self.debug_code { "cl:t" } else { "cl:nil" }, self.levels.qualities(), self.compile_key())
+    }
+
     /// A command that runs this config's SBCL.
     pub fn sbcl_command(&self) -> Command {
         let mut cmd = Command::new(&self.sbcl);
@@ -105,10 +199,70 @@ impl SessionConfig {
         cmd
     }
 
+    /// Clozure CL or ECL with its options for a run without a terminal or an init
+    /// file. Both then take `--load` and `--eval`, in order.
+    fn plain_command(&self) -> Command {
+        let mut cmd = match self.runtime {
+            Runtime::Ecl => {
+                let mut cmd = Command::new(&self.ecl);
+                cmd.arg("--norc");
+                cmd
+            }
+            _ => {
+                let mut cmd = Command::new(&self.ccl);
+                cmd.args(["--no-init", "--quiet", "--batch"]);
+                cmd
+            }
+        };
+        use_macos_ca_bundle(&mut cmd);
+        cmd
+    }
+
+    /// A command that evaluates FORMS in a new Lisp of this config's kind and ends,
+    /// with an error at the first form that signals one. With `helpers`, the Lisp has
+    /// ZParen's helpers, as a session does. ARGS are more arguments for the Lisp.
+    pub async fn script(&self, helpers: bool, args: &[String], forms: impl IntoIterator<Item = String>) -> Result<Command, StartError> {
+        if self.runtime == Runtime::Sbcl {
+            let mut cmd = self.project_command();
+            if helpers {
+                cmd.arg("--core").arg(ensure_core(self).await?);
+            }
+            // SBCL takes runtime options until the first other one, so ARGS go between the two kinds.
+            cmd.arg("--noinform").args(args).args(["--non-interactive", "--no-userinit"]);
+            for form in forms {
+                cmd.arg("--eval").arg(form);
+            }
+            return Ok(cmd);
+        }
+        let mut cmd = self.plain_command();
+        cmd.envs(self.environment()).args(args);
+        if helpers || self.runtime == Runtime::Ecl {
+            let fasls = ensure_fasls(self).await?;
+            // The ASDF that ECL comes with builds no program once it finds a newer one.
+            let asdf = fasls.join("asdf.fas");
+            if helpers {
+                boot(&mut cmd, self, &fasls);
+            } else if asdf.is_file() {
+                cmd.arg("--load").arg(asdf);
+            }
+        }
+        // At an error these would wait for an answer on the terminal.
+        let quit = if self.runtime == Runtime::Ecl { "(ext:quit 1)" } else { "(ccl:quit 1)" };
+        for form in forms {
+            cmd.arg("--eval").arg(format!(
+                "(cl:handler-bind ((cl:serious-condition (cl:lambda (c) (cl:format cl:t \"~&Error: ~a~%\" c) (cl:finish-output) {quit}))) {form})"
+            ));
+        }
+        cmd.arg("--eval").arg(quit.replace('1', "0"));
+        Ok(cmd)
+    }
+
     pub fn new(resources: impl Into<PathBuf>) -> SessionConfig {
         SessionConfig {
             runtime: Runtime::Sbcl,
             sbcl: find_sbcl(),
+            ccl: find_ccl(),
+            ecl: find_ecl(),
             chez: find_chez(),
             racket: find_racket(),
             sbcl_home: None,
@@ -122,6 +276,9 @@ impl SessionConfig {
             load_userinit: false,
             dynamic_space_mb: None,
             debug_code: true,
+            levels: Levels::default(),
+            args: Vec::new(),
+            env: Vec::new(),
             core: None,
         }
     }
@@ -251,6 +408,16 @@ pub fn find_sbcl() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("sbcl"))
 }
 
+/// The Clozure CL program: `$ZPAREN_CCL`, else `ccl` or `ccl64` on the path or in the usual install folders.
+pub fn find_ccl() -> PathBuf {
+    find_program(Some("ZPAREN_CCL"), &["ccl", "ccl64"])
+}
+
+/// The ECL program: `$ZPAREN_ECL`, else `ecl` on the path or in the usual install folders.
+pub fn find_ecl() -> PathBuf {
+    find_program(Some("ZPAREN_ECL"), &["ecl"])
+}
+
 /// The Chez Scheme program: `$ZPAREN_CHEZ`, else `chez` or `scheme` on the path
 /// or in the usual install folders.
 pub fn find_chez() -> PathBuf {
@@ -295,10 +462,12 @@ pub enum StartError {
     Spawn { sbcl: String, source: std::io::Error },
     #[error("building the ZParen SBCL core failed. Output:\n{0}")]
     CoreBuild(String),
-    #[error("SBCL exited before Swank started. Output:\n{0}")]
-    EarlyExit(String),
-    #[error("SBCL did not start Swank within {0:?}. Output:\n{1}")]
-    Timeout(Duration, String),
+    #[error("ZParen's helpers did not compile in {lisp}. Output:\n{output}")]
+    HelperBuild { lisp: &'static str, output: String },
+    #[error("{lisp} exited before Swank started. Output:\n{output}")]
+    EarlyExit { lisp: &'static str, output: String },
+    #[error("{lisp} did not start Swank within {after:?}. Output:\n{output}")]
+    Timeout { lisp: &'static str, after: Duration, output: String },
     #[error("could not connect to Swank: {0}")]
     Connect(std::io::Error),
     #[error("{lisp} did not answer. Output:\n{output}")]
@@ -307,9 +476,13 @@ pub enum StartError {
     Missing { lisp: &'static str, path: String, install: &'static str },
 }
 
-/// The command that installs a Scheme runtime on this system.
+/// The command that installs a runtime on this system.
 fn install_command(runtime: Runtime) -> &'static str {
     match (runtime, cfg!(target_os = "macos")) {
+        (Runtime::Ccl, true) => "brew install clozure-cl",
+        (Runtime::Ccl, false) => "the archive from ccl.clozure.com",
+        (Runtime::Ecl, true) => "brew install ecl",
+        (Runtime::Ecl, false) => "sudo apt install ecl",
         (Runtime::Racket, true) => "brew install minimal-racket",
         (Runtime::Racket, false) => "sudo apt install racket",
         (_, true) => "brew install chezscheme",
@@ -341,6 +514,7 @@ impl Session {
     pub async fn start(cfg: &SessionConfig) -> Result<Session, StartError> {
         match cfg.runtime {
             Runtime::Sbcl => Session::start_sbcl(cfg).await,
+            Runtime::Ccl | Runtime::Ecl => Session::start_from_fasls(cfg).await,
             Runtime::Chez | Runtime::Racket => Session::start_server(cfg).await,
         }
     }
@@ -394,31 +568,36 @@ impl Session {
             Some(image) => image.clone(),
             None => ensure_core(cfg).await?,
         };
-        let mut cmd = cfg.sbcl_command();
+        let mut cmd = cfg.project_command();
         cmd.arg("--core").arg(&core);
         // A runtime option, so it goes before the toplevel ones.
         if let Some(mb) = cfg.dynamic_space_mb {
             cmd.arg("--dynamic-space-size").arg(format!("{mb}MB"));
         }
-        cmd.arg("--noinform").arg("--disable-debugger");
+        // SBCL takes runtime options until the first other one, so the profile's go between the two kinds.
+        cmd.arg("--noinform").args(&cfg.args).arg("--disable-debugger");
         if !cfg.load_userinit {
             cmd.arg("--no-userinit");
         }
-        cmd.arg("--eval")
-            .arg(format!(
-                "(zparen:start-server :debug-code {} :plugins {})",
-                if cfg.debug_code { "t" } else { "nil" },
-                Sexp::Str(format!("{}/", plugins_dir(cfg).display()))
-            ))
-            .current_dir(&cfg.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|source| StartError::Spawn {
-            sbcl: cfg.sbcl.display().to_string(),
-            source,
-        })?;
+        cmd.arg("--eval").arg(start_form(cfg));
+        Session::start_swank(cfg, cmd, |source| StartError::Spawn { sbcl: cfg.sbcl.display().to_string(), source }).await
+    }
+
+    /// Clozure CL and ECL load ZParen's helpers from fasls, for they have no core or start from it slowly.
+    async fn start_from_fasls(cfg: &SessionConfig) -> Result<Session, StartError> {
+        let fasls = ensure_fasls(cfg).await?;
+        let mut cmd = cfg.plain_command();
+        cmd.envs(cfg.environment()).args(&cfg.args);
+        boot(&mut cmd, cfg, &fasls);
+        cmd.arg("--eval").arg(start_form(cfg));
+        Session::start_swank(cfg, cmd, |source| missing(cfg, source)).await
+    }
+
+    /// Runs CMD, whose Lisp ends in `zparen:start-server`, and connects to the Swank it announces.
+    async fn start_swank(cfg: &SessionConfig, mut cmd: Command, failed: impl Fn(std::io::Error) -> StartError) -> Result<Session, StartError> {
+        let lisp = cfg.runtime.name();
+        cmd.current_dir(&cfg.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(failed)?;
         let stdin = child.stdin.take().expect("piped stdin");
         let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
         let stderr = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
@@ -443,9 +622,9 @@ impl Session {
                     transcript.push_str(&l);
                     transcript.push('\n');
                 }
-                return Err(StartError::EarlyExit(transcript));
+                return Err(StartError::EarlyExit { lisp, output: transcript });
             }
-            Err(_) => return Err(StartError::Timeout(START_TIMEOUT, transcript)),
+            Err(_) => return Err(StartError::Timeout { lisp, after: START_TIMEOUT, output: transcript }),
         };
 
         let conn = Connection::connect(port).await.map_err(StartError::Connect)?;
@@ -525,6 +704,93 @@ where
     })
 }
 
+/// The form that starts Swank. It names no package when read, as ZParen's is not there yet then.
+fn start_form(cfg: &SessionConfig) -> String {
+    format!(
+        "(cl:funcall (cl:find-symbol \"START-SERVER\" \"ZPAREN\") :compile (cl:list {}) :plugins {})",
+        cfg.compile_arguments(),
+        Sexp::Str(format!("{}/", plugins_dir(cfg).display()))
+    )
+}
+
+fn missing(cfg: &SessionConfig, source: std::io::Error) -> StartError {
+    let program = cfg.program();
+    match source.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+            StartError::Missing { lisp: cfg.runtime.name(), path: program.display().to_string(), install: install_command(cfg.runtime) }
+        }
+        _ => StartError::Spawn { sbcl: program.display().to_string(), source },
+    }
+}
+
+/// Has CMD, Clozure CL or ECL, load Swank and ZParen's helpers from FASLS.
+fn boot(cmd: &mut Command, cfg: &SessionConfig, fasls: &Path) {
+    cmd.env("ZPAREN_SWANK_DIR", dir_string(&cfg.resources.join("swank")))
+        .env("ZPAREN_LISP_DIR", dir_string(&cfg.resources.join("lisp")))
+        .env("ZPAREN_FASL_DIR", dir_string(fasls))
+        .env_remove("ZPAREN_COMPILE")
+        .env_remove("ZPAREN_ASDF")
+        .arg("--load")
+        .arg(cfg.resources.join("lisp/boot.lisp"));
+}
+
+/// The folder of fasls that Clozure CL or ECL starts from, made on first use.
+/// Like a core, it is named for the Lisp and the files it is made of, and is
+/// renamed into place when it is complete, so no session loads half of it.
+async fn ensure_fasls(cfg: &SessionConfig) -> Result<PathBuf, StartError> {
+    let failed = |source| missing(cfg, source);
+    let mut version = Command::new(if cfg.runtime == Runtime::Ecl { &cfg.ecl } else { &cfg.ccl });
+    let version = version.arg("--version").stdin(Stdio::null()).output().await.map_err(failed)?;
+    let asdf = crate::project::quicklisp_setup().map(|setup| setup.with_file_name("asdf.lisp")).filter(|p| cfg.runtime == Runtime::Ecl && p.is_file());
+    let mut key = Fnv::default();
+    key.write(&version.stdout);
+    if let Some(asdf) = &asdf {
+        key.write(&std::fs::read(asdf).map_err(failed)?);
+    }
+    write_lisp_files(&mut key, cfg).map_err(failed)?;
+    let prefix = if cfg.runtime == Runtime::Ecl { "ecl" } else { "ccl" };
+    let fasls = cfg.cache_dir.join(format!("{prefix}-{:016x}", key.0));
+    if fasls.is_dir() {
+        return Ok(fasls);
+    }
+    std::fs::create_dir_all(&cfg.cache_dir).map_err(failed)?;
+    let tmp = tempdir(&cfg.cache_dir).map_err(failed)?;
+    let mut cmd = cfg.plain_command();
+    boot(&mut cmd, cfg, &tmp);
+    cmd.env("ZPAREN_COMPILE", "1").stdin(Stdio::null()).kill_on_drop(true);
+    if let Some(asdf) = &asdf {
+        cmd.env("ZPAREN_ASDF", asdf);
+    }
+    let out = cmd.output().await.map_err(failed)?;
+    let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !output.contains("ZPAREN-BUILT") {
+        let _ = std::fs::remove_dir_all(&tmp);
+        output.push_str(&String::from_utf8_lossy(&out.stderr));
+        let last: Vec<&str> = output.lines().rev().take(TAIL_LINES).collect();
+        return Err(StartError::HelperBuild { lisp: cfg.runtime.name(), output: last.into_iter().rev().collect::<Vec<_>>().join("\n") });
+    }
+    // Another session can have made it meanwhile.
+    if std::fs::rename(&tmp, &fasls).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    // One for each version in use, as for the cores.
+    prune(&cfg.cache_dir, 2, &format!("{prefix}-"), "");
+    if fasls.is_dir() { Ok(fasls) } else { Err(failed(std::io::Error::other(format!("could not write {}", fasls.display())))) }
+}
+
+/// Adds every Lisp file ZParen brings to KEY.
+fn write_lisp_files(key: &mut Fnv, cfg: &SessionConfig) -> std::io::Result<()> {
+    for dir in ["lisp", "swank", "swank/swank", "swank/contrib"] {
+        let mut files: Vec<_> = std::fs::read_dir(cfg.resources.join(dir))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
+        files.sort();
+        for f in files {
+            key.write(f.file_name().unwrap().as_encoded_bytes());
+            key.write(&std::fs::read(&f)?);
+        }
+    }
+    Ok(())
+}
+
 /// Returns a cached core with Swank preloaded, building it on first use.
 /// The cache key covers the SBCL build and every bundled Lisp file, so an
 /// upgrade of either rebuilds. Builds write to a temp file and rename it, so
@@ -575,18 +841,7 @@ pub async fn core_path(cfg: &SessionConfig) -> Result<PathBuf, StartError> {
     let mut key = Fnv::default();
     key.write(version.as_bytes());
     key.write(&core_header(Path::new(own_core)));
-    for dir in ["lisp", "swank", "swank/swank", "swank/contrib"] {
-        let mut files: Vec<_> = std::fs::read_dir(cfg.resources.join(dir))
-            .map_err(spawn_err)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file())
-            .collect();
-        files.sort();
-        for f in files {
-            key.write(f.file_name().unwrap().as_encoded_bytes());
-            key.write(&std::fs::read(&f).map_err(spawn_err)?);
-        }
-    }
+    write_lisp_files(&mut key, cfg).map_err(spawn_err)?;
     Ok(cfg.cache_dir.join(format!("zparen-{:016x}.core", key.0)))
 }
 
@@ -605,16 +860,21 @@ fn core_header(core: &Path) -> Vec<u8> {
 /// change to SBCL or the bundled Lisp makes a new one. A running SBCL has
 /// already read its core, so deleting it is safe.
 fn prune_cores(dir: &std::path::Path, keep: usize) {
+    prune(dir, keep, "zparen-", ".core")
+}
+
+/// Deletes all but the KEEP newest files or folders in DIR with names that start and end so.
+fn prune(dir: &std::path::Path, keep: usize, start: &str, end: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut cores: Vec<(std::time::SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("zparen-") && n.ends_with(".core")))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(start) && n.ends_with(end)))
         .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
         .collect();
     cores.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, old) in cores.into_iter().skip(keep) {
-        let _ = std::fs::remove_file(old);
+        let _ = if old.is_dir() { std::fs::remove_dir_all(old) } else { std::fs::remove_file(old) };
     }
 }
 

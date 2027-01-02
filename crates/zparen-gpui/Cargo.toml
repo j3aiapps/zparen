@@ -1,0 +1,50 @@
+[package]
+name = "zparen-gpui"
+version = "0.1.16"
+edition = "2024"
+description = "ZParen's native UI, on GPUI Kit."
+
+[features]
+# Lets a script drive the real window, with GPUI_KIT_DRIVER=stdin. See docs/gpui.md.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+zparen-core = { path = "../zparen-core" }
+# parinfer-rust. Its WebAssembly build is for the Tauri app.
+parinfer-wasm = { path = "../parinfer-wasm" }
+tokio.workspace = true
+# Without `tree-sitter` the kit draws compiler notes in a transparent color.
+# Pinned: releases younger than two weeks are not taken.
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter"] }
+lsp-types = "0.97"
+# Line and word differences. The version the lockfile already had.
+similar = "=2.7.0"
+# Read the manuals' pages. The versions the lockfile already had.
+html5ever = "=0.27.0"
+markup5ever_rcdom = "=0.3.0"
+percent-encoding = "2.3"
+url = { version = "2.5", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+# Updates: the feed, the signature of a release, and the exchange of the app.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+minisign-verify = "0.3.0"
+base64 = "0.22"
+semver = "1"
+tempfile = "3"
+# Reads the earlier app's web data once. With its own SQLite, which a Linux system may not have.
+# Pinned: releases younger than two weeks are not taken.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+
+# The panel's window goes with the main one. The versions the lockfile already had.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSDictionary", "NSGeometry", "NSProcessInfo", "NSString"] }
+raw-window-handle = "0.6.2"
+libc = "0.2"
+
+[[test]]
+name = "window"
+path = "tests/window/main.rs"
+required-features = ["driver"]

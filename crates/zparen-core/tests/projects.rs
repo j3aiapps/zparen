@@ -87,6 +87,55 @@ async fn new_project_loads_tests_and_builds() {
     wb.stop().await;
 }
 
+/// ASDF's tables are not made for two threads, and a listing with new .asd files changes them.
+#[tokio::test]
+async fn listings_at_the_same_time_all_find_the_systems() {
+    use zparen_core::ops::{Op, Reply};
+    let wb = workbench();
+    let root = tmp("listings").canonicalize().unwrap();
+    for n in 0..20 {
+        std::fs::write(root.join(format!("s{n}.asd")), format!("(defsystem \"s{n}\" :components ())")).unwrap();
+    }
+    wb.handle(Request::OpenProject { root: root.display().to_string() }).await.unwrap();
+    // Two threads clash only now and then, so this counts the short listings of many rounds.
+    let form = format!(
+        "(loop repeat 40
+               do (dotimes (n 20) (asdf:clear-system (format nil \"s~d\" n)))
+                  (clrhash zparen::*asd-texts*)
+               sum (count-if-not
+                    (lambda (thread) (eql 20 (ignore-errors (sb-thread:join-thread thread))))
+                    (loop repeat 4
+                          collect (sb-thread:make-thread
+                                   (lambda ()
+                                     (let ((*error-output* (make-broadcast-stream)))
+                                       (length (zparen:project-systems {:?}))))))))",
+        root.display().to_string()
+    );
+    let reply = wb.handle(Request::Lisp { op: Op::Eval { form, package: "COMMON-LISP-USER".into() } }).await.unwrap();
+    let Response::Lisp { reply: Reply::Evaluated { value, .. } } = reply else { panic!("{reply:?}") };
+    assert_eq!(value, "0");
+    wb.stop().await;
+}
+
+#[tokio::test]
+async fn a_system_whose_asd_changed_is_loaded_after_a_load() {
+    let wb = workbench();
+    let mut rx = wb.subscribe();
+    let root = tmp("changed-asd").canonicalize().unwrap();
+    let asd = |about: &str| std::fs::write(root.join("app.asd"), format!("(defsystem \"app\" :description \"{about}\" :components ())")).unwrap();
+    asd("one");
+    wb.handle(Request::OpenProject { root: root.display().to_string() }).await.unwrap();
+    for about in ["one", "two"] {
+        asd(about);
+        wb.handle(Request::LoadSystem { name: "app".into() }).await.unwrap();
+        let (ok, out) = finish(&mut rx, "load app").await;
+        assert!(ok, "{out}");
+        let Response::Systems { systems } = wb.handle(Request::ProjectSystems).await.unwrap() else { panic!() };
+        assert_eq!((systems[0].description.as_str(), systems[0].loaded), (about, true));
+    }
+    wb.stop().await;
+}
+
 #[tokio::test]
 async fn vendored_dependencies_load_without_quicklisp() {
     let root = tmp("vendor");

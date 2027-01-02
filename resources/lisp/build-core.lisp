@@ -16,6 +16,7 @@
            :swank-fancy-inspector :swank-presentations :swank-asdf
            :swank-package-fu :swank-macrostep :swank-trace-dialog :swank-mrepl))
 (require :sb-sprof)
+(load (merge-pathnames "portable.lisp" (env-dir "ZPAREN_LISP_DIR")))
 (load (merge-pathnames "zparen.lisp" (env-dir "ZPAREN_LISP_DIR")))
 (load (merge-pathnames "breakpoints.lisp" (env-dir "ZPAREN_LISP_DIR")))
 (load (merge-pathnames "tools.lisp" (env-dir "ZPAREN_LISP_DIR")))

@@ -97,4 +97,4 @@ createServer((req, res) => {
       );
     }
   });
-}).listen(7899, "127.0.0.1");
+}).listen(Number(process.argv[2] ?? 7899), "127.0.0.1");

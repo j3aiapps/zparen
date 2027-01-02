@@ -82,7 +82,8 @@ so that code loaded again from the file gets them back.")
 (defun set-breakpoints (path ranges)
   "Replaces PATH's breakpoints with RANGES, each (FROM TO LABEL), and returns the FROMs bound to code."
   ;; Files are recorded by truename and editor buffers by the path the editor sent.
-  (let ((names (list path (namestring (truename path)))))
+  ;; A renamed or deleted file has no truename, and its breakpoints must still go.
+  (let ((names (list path (or (ignore-errors (namestring (truename path))) path))))
     (sb-thread:with-mutex (*breakpoint-lock*)
       (mapc #'sb-di:delete-breakpoint (gethash path *breakpoints*))
       (remhash path *breakpoints*)

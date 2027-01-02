@@ -578,9 +578,7 @@ impl Op {
                     XrefKind::Macroexpands => "macroexpands",
                     XrefKind::Specializes => "specializes",
                 };
-                // sb-introspect walks the heap, and code just loaded can sit in an
-                // allocation region it skips until a collection closes it.
-                (Sexp::list([Sexp::sym("cl:progn"), Sexp::list([Sexp::sym("sb-ext:gc")]), rpc("swank:xref", [Sexp::kw(k), s(name)])]), t)
+                (rpc("zparen::xref", [Sexp::kw(k), s(name)]), t)
             }
             Macroexpand { form, all, .. } => {
                 let f = if *all { "swank:swank-macroexpand-all" } else { "swank:swank-macroexpand-1" };
@@ -876,6 +874,9 @@ impl Op {
         }
         let (form, thread) = self.swank_call();
         let v = conn.rex(form, self.package(), thread).await?;
+        if matches!(self, Op::Xref { .. }) && v.is_kw("not-implemented") {
+            return Err(RexError::NoRecord);
+        }
         // Swank compiles but leaves loading the fasl to the client, as SLIME does.
         if let Op::CompileFile { load: true, .. } = self {
             let items = v.items();

@@ -1,3 +1,4 @@
+use crate::session::Levels;
 use crate::sexp::Sexp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -247,16 +248,22 @@ impl Project {
         forms
     }
 
-    /// `sbcl` arguments that build SYSTEM's executable with `asdf:make`.
-    pub fn build_args(&self, system: &str) -> Vec<String> {
-        let mut args = vec!["--noinform".to_string(), "--non-interactive".into(), "--no-userinit".into()];
-        for f in self.setup_forms() {
-            args.push("--eval".into());
-            args.push(f.to_string());
+    /// The forms that build SYSTEM's executable with `asdf:make` in a new Lisp. A build
+    /// with compiler levels keeps its fasls in CACHE_DIR, apart from ASDF's own,
+    /// which other builds take for theirs.
+    pub fn build_forms(&self, system: &str, levels: &Levels, cache_dir: &Path) -> Vec<String> {
+        let mut forms: Vec<String> = self.setup_forms().iter().map(Sexp::to_string).collect();
+        let key = levels.key();
+        if !key.is_empty() {
+            let cache = Sexp::str(&format!("{}/", cache_dir.join("build-fasl").display()));
+            forms.extend([
+                format!("(cl:proclaim '(cl:optimize {}))", levels.qualities()),
+                format!("(cl:setf uiop:*user-cache* (cl:merge-pathnames (cl:format cl:nil \"~a/{}/\" (uiop:implementation-identifier)) (uiop:ensure-directory-pathname {cache})))", &key[1..]),
+                "(asdf:initialize-output-translations)".into(),
+            ]);
         }
-        args.push("--eval".into());
-        args.push(Sexp::list([Sexp::sym("asdf:make"), Sexp::str(system)]).to_string());
-        args
+        forms.push(Sexp::list([Sexp::sym("asdf:make"), Sexp::str(system)]).to_string());
+        forms
     }
 
     /// The shell command that installs declared dependencies, when the

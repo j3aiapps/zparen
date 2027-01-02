@@ -131,7 +131,7 @@ package, or a name a typo or two away. The same name comes first."
 
 (defun interrupt-p (condition)
   "Swank interrupts a thread with BREAK, as an interrupt from Emacs."
-  (or (typep condition 'sb-sys:interactive-interrupt)
+  (or #+sbcl (typep condition 'sb-sys:interactive-interrupt)
       (search "Interrupt from Emacs" (message condition))))
 
 (defun argument-count-error-p (condition)
@@ -145,6 +145,7 @@ and :DEFINE for a name that is not defined."
               (and f (plusp (length (getf f :name))) (format nil " in ~a" (code (getf f :name)))))))
     (flet ((say (kind title &rest more) (list* :kind kind :title title more)))
       (typecase condition
+        #+sbcl
         (breakpoint-hit
          (let ((f (first frames)))
            (say "breakpoint"
@@ -153,8 +154,10 @@ and :DEFINE for a name that is not defined."
                         (and f (getf f :line)))
                 :detail (let ((form (first (simple-condition-format-arguments condition))))
                           (format nil "~@[Before ~a. ~]Continue (F9) goes on, or step a form at a time." (and form (code form)))))))
+        #+sbcl
         (sb-ext:step-condition
          (say "step" (first-line (message condition))))
+        #+sbcl
         (sb-sys:interactive-interrupt
          (say "interrupt" "Interrupted"
               :detail "Lisp stopped where it was. Continue goes on, and Abort stops it."))
@@ -177,6 +180,7 @@ and :DEFINE for a name that is not defined."
         (unbound-slot
          (say "error" (format nil "The slot ~a of ~a has no value"
                               (code (cell-error-name condition)) (code (short (unbound-slot-instance condition))))))
+        #+sbcl
         (sb-int:invalid-array-index-error
          (let ((bound (ignore-errors (first (third (type-error-expected-type condition))))))
            (say "error" (format nil "Index ~a is out of range~@[: there are ~d elements~]"
@@ -192,10 +196,11 @@ and :DEFINE for a name that is not defined."
                (args (ignore-errors (arithmetic-error-operands condition))))
            (say "error" "Division by zero"
                 :detail (if op (format nil "~a~@[~a~]" (code (short (cons op args))) in) (and in (format nil "The error is~a." in))))))
-        (sb-kernel::control-stack-exhausted
+        (#+sbcl sb-kernel::control-stack-exhausted #+ccl ccl::stack-overflow-condition #+ecl ext:stack-overflow
          (say "error" "The stack ran out"
               :detail "This usually means a function calls itself without end. Look for the repeated frames below."))
-        (sb-kernel::heap-exhausted-error
+        #-ccl
+        (#+sbcl sb-kernel::heap-exhausted-error #+ecl ext:storage-exhausted
          (say "error" "Lisp ran out of memory"))
         (file-error
          (let ((path (ignore-errors (file-error-pathname condition))))
@@ -209,7 +214,7 @@ and :DEFINE for a name that is not defined."
                ((argument-count-error-p condition)
                 (let* ((f (first frames))
                        (name (and f (getf f :symbol)))
-                       (args (and name (fboundp name) (ignore-errors (sb-introspect:function-lambda-list name)))))
+                       (args (and name (fboundp name) (ignore-errors (zparen-lisp:function-arguments name)))))
                   (say "error" (format nil "~a got the wrong number of arguments" (if name (code name) "A function"))
                        :detail (format nil "~@[It takes ~a. ~]~a" (and name (code (shown-name (or args '())))) (first-line (message condition))))))
                ((typep condition 'warning)
@@ -242,7 +247,7 @@ and :DEFINE for a name that is not defined."
              (says (if (> swank::*sldb-level* 1) "Back to the earlier error" "Abort")))
             ((string= role "retry")
              (says (if (search "REPL" report) "Run the input again" "Evaluate again")))
-            ((or (typep condition 'breakpoint-hit) (and (eq name 'continue) (interrupt-p condition))) (says "Continue"))
+            ((or #+sbcl (typep condition 'breakpoint-hit) (and (eq name 'continue) (interrupt-p condition))) (says "Continue"))
             ((and (typep condition 'undefined-function) (eq name 'continue))
              (says (format nil "Call ~a again" (code cell))))
             ((and (typep condition 'undefined-function) (eq name 'use-value))
@@ -279,48 +284,29 @@ are internal: one of them leaves this level and that earlier error too."
   (let ((dir (ignore-errors (truename (uiop:ensure-directory-pathname root)))))
     (and dir (namestring dir))))
 
-(defun frame-source-file (frame)
-  (ignore-errors
-   (let* ((loc (sb-di:frame-code-location frame))
-          (source (sb-di:code-location-debug-source loc)))
-     (sb-di:debug-source-namestring source))))
-
-(defun frame-owner (frame symbol roots)
+(defun frame-owner (file symbol roots)
   "\"yours\" for code from the project, or defined in the REPL in a package of
-your own, \"library\" for code from another file, \"system\" for SBCL's, Swank's
-and the code that evaluates input."
-  (let ((file (frame-source-file frame)))
-    (cond ((and file (some (lambda (root)
-                             (or (under-p root file)
-                                 (let ((real (ignore-errors (namestring (truename file)))))
-                                   (under-p root real))))
-                           roots))
-           "yours")
-          ((and file (not (or (string= "SYS:" file :end2 (min 4 (length file)))
-                              (search "/swank/" file)
-                              (system-package-p (and symbol (symbol-package symbol))))))
-           "library")
-          ((and (not file) symbol (symbol-package symbol) (not (system-package-p (symbol-package symbol))))
-           "yours")
-          (t "system"))))
+your own, \"library\" for code from another file, \"system\" for Lisp's own, Swank's
+and the code that evaluates input. FILE is the source of the code, if known."
+  (cond ((and file (some (lambda (root)
+                           (or (under-p root file)
+                               (let ((real (ignore-errors (namestring (truename file)))))
+                                 (under-p root real))))
+                         roots))
+         "yours")
+        ((and file (not (or (string= "SYS:" file :end2 (min 4 (length file)))
+                            (search "/swank/" file)
+                            (system-package-p (and symbol (symbol-package symbol))))))
+         "library")
+        ((and (not file) symbol (symbol-package symbol) (not (system-package-p (symbol-package symbol))))
+         "yours")
+        (t "system")))
 
-(defun frame-arguments (debug-fun)
-  (ignore-errors
-   (loop for arg in (sb-di:debug-fun-lambda-list debug-fun)
-         for var = (cond ((typep arg 'sb-di:debug-var) arg)
-                         ((and (consp arg) (typep (car (last arg)) 'sb-di:debug-var)) (car (last arg))))
-         when var collect (string-downcase (symbol-name (sb-di:debug-var-symbol var))))))
-
-(defun stale-p (debug-fun symbol)
+(defun stale-p (frame symbol)
   "Whether SYMBOL's function was defined again after this frame started."
   (ignore-errors
    (and symbol (fboundp symbol) (not (macro-function symbol)) (not (special-operator-p symbol))
-        (not (sb-int:encapsulated-p symbol 'trace))
-        (let ((running (sb-di:debug-fun-fun debug-fun))
-              (current (fdefinition symbol)))
-          (when (sb-kernel:closurep current) (setf current (sb-kernel:%closure-fun current)))
-          (and running (functionp current) (not (typep current 'generic-function))
-               (not (eq (sb-kernel:fun-code-header running) (sb-kernel:fun-code-header current))))))))
+        (zparen-lisp:frame-stale-p frame symbol))))
 
 (defvar *file-texts* nil)
 
@@ -345,15 +331,43 @@ and the code that evaluates input."
 
 (defparameter *frame-limit* 200)
 
+(defvar *break-on* nil
+  "The type of the conditions that stop code run in a REPL where they are
+signaled. NIL leaves *BREAK-ON-SIGNALS* to the user.")
+
+(defun use-debugger-options (break-on frames)
+  "Takes the debugger options of the user's profile, in a running session too."
+  (setf *break-on* break-on
+        *frame-limit* frames)
+  t)
+
+(defun breaking (function &rest arguments)
+  "Only code run in a REPL breaks on signals: ZParen's own requests signal and
+handle conditions all the time."
+  (if *break-on*
+      (let ((*break-on-signals* *break-on*)) (apply function arguments))
+      (apply function arguments)))
+
+(defun not-breaking (function &rest arguments)
+  "The debugger answers ZParen on the thread that stopped, and a condition
+handled on the way must not stop it again."
+  (if *break-on*
+      (let ((*break-on-signals* nil)) (apply function arguments))
+      (apply function arguments)))
+
+(loop for (name wrapper) in '((swank::eval-region breaking)
+                              (swank-mrepl::read-eval-print breaking)
+                              (swank::debug-in-emacs not-breaking))
+      do (zparen-lisp:wrap-function name 'break-on (symbol-function wrapper)))
+
 (defun frames-json-plists (roots)
   (let ((*file-texts* '())
         (lines 0))
     (loop for frame in (swank/backend:compute-backtrace 0 *frame-limit*)
           for index from 0
-          collect (let* ((debug-fun (ignore-errors (sb-di:frame-debug-fun frame)))
-                         (name (and debug-fun (ignore-errors (sb-di:debug-fun-name debug-fun))))
-                         (symbol (function-symbol name))
-                         (owner (frame-owner frame symbol roots))
+          collect (let* ((symbol (function-symbol (zparen-lisp:frame-name frame)))
+                         (source (zparen-lisp:frame-file frame index))
+                         (owner (frame-owner source symbol roots))
                          (yours (string= owner "yours")))
                     (multiple-value-bind (line file)
                         (and yours (< lines 20) (progn (incf lines) (frame-line index)))
@@ -366,10 +380,10 @@ and the code that evaluates input."
                             :symbol symbol
                             :name (if symbol (string-downcase (symbol-name symbol)) "")
                             :restartable (ignore-errors (swank/backend:frame-restartable-p frame))
-                            :stale (and yours debug-fun (stale-p debug-fun symbol))
-                            :file (or file (and yours (frame-source-file frame)))
+                            :stale (and yours (stale-p frame symbol))
+                            :file (or file (and yours source))
                             :line line
-                            :args (and yours debug-fun (frame-arguments debug-fun))))))))
+                            :args (and yours (zparen-lisp:frame-argument-names frame))))))))
 
 (defun frame-json (f)
   (list :obj
@@ -384,7 +398,7 @@ and the code that evaluates input."
         :args (getf f :args)))
 
 (defun in-debugger-p ()
-  (and (plusp swank::*sldb-level*) (boundp 'swank/sbcl::*sldb-stack-top*) swank::*swank-debugger-condition*))
+  (and (plusp swank::*sldb-level*) (zparen-lisp:in-debugger-p) swank::*swank-debugger-condition*))
 
 ;; The panel can ask about a frame just as Continue leaves it. Swank would open a
 ;; debugger of its own then, so the answer is NIL.
@@ -392,7 +406,7 @@ and the code that evaluates input."
   (let ((ask (fdefinition name)))
     (setf (fdefinition name)
           (lambda (&rest arguments)
-            (when (boundp 'swank/sbcl::*sldb-stack-top*) (apply ask arguments))))))
+            (when (zparen-lisp:in-debugger-p) (apply ask arguments))))))
 
 (defun debugger-summary (root)
   "The open debugger in plain words, as JSON: the headline, the restarts, and

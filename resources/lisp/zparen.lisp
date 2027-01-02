@@ -5,15 +5,15 @@
 
 (in-package #:zparen)
 
-(defun use-own-fasl-cache (debug-code)
+(defun use-own-fasl-cache (name)
   "Keeps the fasls this image compiles apart from ASDF's usual cache. Builds run
 in a separate SBCL with that cache and their own policy, and must not pick up
 fasls compiled here for debugging. A compile from the editor writes its fasl
-where ASDF looks for it, not beside the source, so a later load uses it."
+where ASDF looks for it, not beside the source, so a later load uses it. NAME
+says how the image compiles: fasls made in another way are in another folder."
   (setf uiop:*user-cache*
         (uiop:ensure-directory-pathname
-         (merge-pathnames (format nil "fasl/~a/~:[plain~;debug~]/"
-                                  (uiop:implementation-identifier) debug-code)
+         (merge-pathnames (format nil "fasl/~a/~a/" (uiop:implementation-identifier) name)
                           ;; The cache folder the Rust side uses for cores.
                           #+darwin (merge-pathnames "Library/Caches/ZParen/" (user-homedir-pathname))
                           #-darwin (uiop:xdg-cache-home "zparen/"))))
@@ -23,23 +23,27 @@ where ASDF looks for it, not beside the source, so a later load uses it."
           (declare (ignore options))
           (ensure-directories-exist (asdf:apply-output-translations (compile-file-pathname input))))))
 
-(defun compile-as-session (debug-code)
+(defun compile-as-session (debug-code levels cache)
   "Compiles from here on as a session does, into the fasls a session looks for.
 A startup image loads its systems this way, so a session started from it finds
-their fasls current and does not load them again."
+their fasls current and does not load them again. LEVELS are the optimization
+qualities the user's profile sets, and CACHE names the folder for the fasls."
   ;; Code compiled during development keeps its locals and can be single-stepped.
   ;; Debug 2 leaves step instrumentation off, and a merged tail call hides the
   ;; stepped frame, so it takes debug 3. Builds run in a separate process with
   ;; their own policy.
   (when debug-code
-    (sb-ext:restrict-compiler-policy 'debug 3))
-  (use-own-fasl-cache debug-code))
+    #+sbcl (sb-ext:restrict-compiler-policy 'debug 3)
+    #-sbcl (proclaim '(optimize (debug 3))))
+  (when levels (proclaim `(optimize ,@levels)))
+  (use-own-fasl-cache cache))
 
-(defun start-server (&key (debug-code t) plugins)
-  "Starts Swank on a free port and announces it as ZPAREN-PORT <n>. PLUGINS
-is the plugins folder, whose plugins load first."
-  (sb-ext:enable-debugger)
-  (compile-as-session debug-code)
+(defun start-server (&key (compile '(t () "debug")) plugins)
+  "Starts Swank on a free port and announces it as ZPAREN-PORT <n>. COMPILE
+is the arguments of COMPILE-AS-SESSION. PLUGINS is the plugins folder, whose
+plugins load first."
+  (zparen-lisp:enable-debugger)
+  (apply #'compile-as-session compile)
   (setf swank-repl::*globally-redirect-io* t)
   (lock-image-changes)
   (accept-coalton-forms)
@@ -51,14 +55,14 @@ is the plugins folder, whose plugins load first."
     (finish-output))
   (when plugins (uiop:symbol-call :zparen-plugin :session-ready))
   ;; ZParen holds our stdin open. EOF means it is gone, so exit rather
-  ;; than linger as an orphan. Swank rebinds *standard-input*, so read the fd.
-  (loop while (read-char sb-sys:*stdin* nil nil))
-  (sb-ext:exit :abort t))
+  ;; than linger as an orphan.
+  (zparen-lisp:wait-for-end-of-input)
+  (zparen-lisp:quit))
 
 (defun ping ()
   (list :lisp (lisp-implementation-type)
         :version (lisp-implementation-version)
-        :pid (sb-posix:getpid)))
+        :pid (zparen-lisp:current-pid)))
 
 (defun asd-files (root)
   (let ((skip '("ocicl" ".qlot" "node_modules" ".git" "target")))
@@ -83,8 +87,9 @@ is the plugins folder, whose plugins load first."
 
 (defun asd-systems (asd)
   "The names of the registered systems that ASD defines."
+  ;; Quicklisp's ASDF 3.2.1 does not export REGISTERED-SYSTEM.
   (loop for name in (asdf:registered-systems)
-        for system = (asdf:registered-system name)
+        for system = (asdf::registered-system name)
         when (and system (equal (asdf:system-source-file system) asd))
           collect name))
 
@@ -99,18 +104,25 @@ defines no system yet."
       (asdf:load-asd asd)
       (setf (gethash (namestring asd) *asd-texts*) text))))
 
+(defvar *systems-lock* (zparen-lisp:make-lock "zparen systems")
+  "Held while PROJECT-SYSTEMS reads .asd files. Each request has its own thread,
+and ASDF's tables are not made for two.")
+
 (defun project-systems (root)
   "Systems defined by the .asd files under ROOT, excluding dependency caches.
 An .asd is read again only when its text changed: reading it redefines its
 systems, and ASDF then forgets they were loaded. Its text is compared, not its
 date, which has a resolution of a second."
-  (loop for asd in (asd-files root)
-        do (handler-case (asd-current asd)
-             (error (e) (format *error-output* "~&; could not load ~a: ~a~%" asd e)))
-        append (loop for name in (asdf:registered-systems)
-                     for system = (asdf:registered-system name)
-                     when (and system (equal (asdf:system-source-file system) asd))
-                       collect (system-info system))))
+  (zparen-lisp:with-recursive-lock (*systems-lock*)
+    (loop for asd in (asd-files root)
+          do (handler-case (asd-current asd)
+               (error (e) (format *error-output* "~&; could not load ~a: ~a~%" asd e)))
+          append (loop for name in #+sbcl (asdf:registered-systems)
+                                   ;; Its tables keep the order of the definitions on SBCL alone.
+                                   #-sbcl (sort (copy-list (asdf:registered-systems)) #'string<)
+                       for system = (asdf::registered-system name)
+                       when (and system (equal (asdf:system-source-file system) asd))
+                         collect (system-info system)))))
 
 (defun ocicl-pins (root)
   "The versions ROOT's ocicl.csv pins, as (NAME VERSION DIRECTORY) lists. Each
@@ -135,7 +147,7 @@ in ROOT's ocicl.csv, a Quicklisp release, a system ASDF knows, or missing."
   (let ((pins (ocicl-pins root))
         (ql (find-package "QL-DIST")))
     (flet ((loaded (name)
-             (let ((s (asdf:registered-system name))) (and s (asdf:component-loaded-p s) t))))
+             (let ((s (asdf::registered-system name))) (and s (asdf:component-loaded-p s) t))))
       (loop for name in names
             for pin = (find name pins :key #'first :test #'string-equal)
             for release = (and (not pin) ql
@@ -156,24 +168,48 @@ in ROOT's ocicl.csv, a Quicklisp release, a system ASDF knows, or missing."
                            :source "quicklisp"
                            :installed (and (funcall (find-symbol "INSTALLEDP" ql) release) t)
                            :loaded (loaded name))))
-                  ((asdf:registered-system name)
-                   (list :name name :version (or (asdf:component-version (asdf:registered-system name)) "") :source "local"
+                  ((asdf::registered-system name)
+                   (list :name name :version (or (asdf:component-version (asdf::registered-system name)) "") :source "local"
                          :installed t :loaded (loaded name)))
                   (t (list :name name :version "" :source "missing" :installed nil :loaded nil)))))))
 
+(defun xref (kind name)
+  ;; sb-introspect walks the heap, and code just loaded can sit in an
+  ;; allocation region it skips until a collection closes it.
+  #+sbcl (sb-ext:gc)
+  #+ecl
+  (return-from xref :not-implemented)
+  (swank:xref kind name))
+
 (defun load-system (name)
-  "Loads NAME, fetching missing dependencies through Quicklisp when present."
-  (let ((ql (find-package "QL")))
-    (if ql
-        (funcall (find-symbol "QUICKLOAD" ql) name)
-        (asdf:load-system name))
+  "Loads NAME, fetching missing dependencies through Quicklisp when present.
+PROJECT-SYSTEMS must not read its .asd again after this, or ASDF would forget
+the load. So a changed .asd is read before, and a new one is noted after."
+  (flet ((asd ()
+           (let* ((system (asdf::registered-system name))
+                  (asd (and system (asdf:system-source-file system))))
+             (and asd (probe-file asd) asd)))
+         (noted (asd) (gethash (namestring asd) *asd-texts*)))
+    (zparen-lisp:with-recursive-lock (*systems-lock*)
+      (let ((asd (asd)))
+        (when (and asd (noted asd)) (asd-current asd))))
+    (let ((ql (find-package "QL")))
+      (if ql
+          (funcall (find-symbol "QUICKLOAD" ql) name)
+          (asdf:load-system name)))
+    (zparen-lisp:with-recursive-lock (*systems-lock*)
+      (let ((asd (asd)))
+        (unless (or (null asd) (noted asd))
+          ;; A dependency's .asd may be in another encoding.
+          (let ((text (ignore-errors (uiop:read-file-string asd))))
+            (when text (setf (gethash (namestring asd) *asd-texts*) text))))))
     (system-info (asdf:find-system name))))
 
 (defun end-thread (id)
   "Ends the thread Swank numbers ID, such as a closed REPL's listener."
   (let ((thread (swank/backend:find-thread id)))
     (when (and thread (swank/backend:thread-alive-p thread))
-      (sb-thread:terminate-thread thread)
+      (zparen-lisp:end-thread thread)
       t)))
 
 (defun test-system (name)
@@ -231,7 +267,7 @@ were on disk, so a later change to one can be compiled form by form."
                       (pushnew (uiop:native-namestring (uiop:enough-pathname p top)) out :test #'string=))))
                  (asdf:parent-component (mapc #'walk (asdf:component-children c))))))
       (dolist (name (asdf:already-loaded-systems))
-        (let ((system (asdf:registered-system name)))
+        (let ((system (asdf::registered-system name)))
           (when system (walk system)))))
     (format nil "~{~a~%~}" (sort out #'string<))))
 
@@ -239,32 +275,21 @@ were on disk, so a later change to one can be compiled form by form."
 ;; to the image meanwhile: a load that defines a package the check also saw as
 ;; new would lose it. Loading and compiling hold this lock too, through the
 ;; encapsulations START-SERVER installs, including a quickload typed in the REPL.
-(defvar *image-lock* (sb-thread:make-mutex :name "zparen image"))
+(defvar *image-lock* (zparen-lisp:make-lock "zparen image"))
 
 (defun hold-image-lock (function &rest args)
   "Calls FUNCTION with the image lock held, except while its thread sits in the
 debugger: a compile stopped there would otherwise hold up every check and
 compile until a restart is chosen."
-  (sb-thread:with-recursive-lock (*image-lock*)
-    (let* ((outer (or sb-ext:*invoke-debugger-hook* *debugger-hook*))
-           (sb-ext:*invoke-debugger-hook*
-             (lambda (condition hook)
-               (flet ((debug ()
-                        ;; Swank's hook declines while *DEBUGGER-HOOK* is set, leaving SBCL
-                        ;; to call that next, after this returns; so it is called here,
-                        ;; where the lock is released.
-                        (funcall outer condition hook)
-                        (let ((next *debugger-hook*))
-                          (when next
-                            (let ((*debugger-hook* nil))
-                              (funcall next condition next))))))
-                 (cond ((not outer) nil)
-                       ((sb-thread:holding-mutex-p *image-lock*)
-                        (sb-thread:release-mutex *image-lock*)
-                        (unwind-protect (debug)
-                          (sb-thread:grab-mutex *image-lock*)))
-                       (t (debug)))))))
-      (apply function args))))
+  (zparen-lisp:with-recursive-lock (*image-lock*)
+    (zparen-lisp:calling-debugger-with
+     (lambda (debug)
+       (cond ((zparen-lisp:holding-lock-p *image-lock*)
+              (zparen-lisp:release-lock *image-lock*)
+              (unwind-protect (funcall debug)
+                (zparen-lisp:grab-lock *image-lock*)))
+             (t (funcall debug))))
+     (lambda () (apply function args)))))
 
 ;; SBCL raises some package errors, such as a DEFPACKAGE using a missing
 ;; package, while it holds its package graph lock, and a debugger opened there
@@ -280,7 +305,7 @@ SBCL's package graph lock becomes an error note placed by LOCATION, a function
 of the condition, and aborts the compile."
   (let* ((stopped nil)
          (result (handler-bind ((error (lambda (c)
-                                         (when (sb-thread:holding-mutex-p sb-impl::*package-graph-lock*)
+                                         (when #+sbcl (sb-thread:holding-mutex-p sb-impl::*package-graph-lock*) #-sbcl nil
                                            (setf stopped (graph-locked-error-note c (funcall location c)))
                                            (let ((r (find-restart 'abort c)))
                                              (when r (invoke-restart r)))))))
@@ -316,13 +341,15 @@ of the condition, and aborts the compile."
 ;; closes the debugger. A request from ZParen is new work, not an error inside
 ;; the error before it, so each one starts the count again.
 
+#+sbcl
 (defun with-fresh-error-count (function &rest args)
   (let ((sb-kernel::*current-error-depth* 0))
     (apply function args)))
 
 (defun count-errors-per-request ()
-  (unless (sb-int:encapsulated-p 'swank::eval-for-emacs 'error-count)
-    (sb-int:encapsulate 'swank::eval-for-emacs 'error-count #'with-fresh-error-count)))
+  #+sbcl
+  (unless (zparen-lisp:wrapped-p 'swank::eval-for-emacs 'error-count)
+    (zparen-lisp:wrap-function 'swank::eval-for-emacs 'error-count #'with-fresh-error-count)))
 
 (defun lock-image-changes ()
   ;; Swank's indentation thread walks every package, so it must not run while a check deletes one.
@@ -330,8 +357,8 @@ of the condition, and aborts the compile."
                                 (swank:compile-file-for-emacs compile-file-reporting)
                                 (swank:compile-string-for-emacs compile-string-reporting)
                                 (swank::perform-indentation-update hold-image-lock))
-        unless (sb-int:encapsulated-p name 'image-lock)
-          do (sb-int:encapsulate name 'image-lock (symbol-function wrapper))))
+        unless (zparen-lisp:wrapped-p name 'image-lock)
+          do (zparen-lisp:wrap-function name 'image-lock (symbol-function wrapper))))
 
 ;; Coalton defines each of its operators as a Lisp macro that only signals
 ;; that it is valid inside Coalton, and marks it with where it is valid. A
@@ -590,6 +617,7 @@ Coalton's errors point at the expression they are about."
 
 (defvar *coal-file* nil "The .coal file Coalton compiles, while it does.")
 
+#+sbcl
 (defun coalton-offset (location)
   "Where Coalton's LOCATION starts in the text being compiled, when Coalton read
 that text itself. Coalton names text compiled from an editor buffer by the buffer."
@@ -602,6 +630,7 @@ that text itself. Coalton names text compiled from an editor buffer by the buffe
                  (and compiled (equal (probe-file file) (probe-file compiled))))
          (call "SPAN-START" (call "LOCATION-SPAN" location)))))))
 
+#+sbcl
 (defun offset-location (offset)
   "The place OFFSET characters into the buffer or file being compiled."
   (if swank/sbcl::*buffer-name*
@@ -610,6 +639,7 @@ that text itself. Coalton names text compiled from an editor buffer by the buffe
       (swank/backend:make-location (list :file (namestring (or *compile-file-truename* *coal-file*)))
                                    (list :position (1+ offset)))))
 
+#+sbcl
 (defun coalton-error-offset (condition)
   "Where in the text being compiled Coalton places its error CONDITION: the
 start of the expression its first note is on."
@@ -617,12 +647,14 @@ start of the expression its first note is on."
    (coalton-offset (funcall (coalton-symbol "LOCATION" "COALTON-IMPL/SOURCE")
                             (first (funcall (coalton-symbol "NOTES" "COALTON-IMPL/SOURCE") condition))))))
 
+#+sbcl
 (defun coalton-error-location (condition)
   (let ((offset (coalton-error-offset condition)))
     (if (null offset)
         (swank/sbcl::compiler-note-location condition (sb-c::find-error-context nil))
         (offset-location offset))))
 
+#+sbcl
 (defun coalton-fixes (condition)
   "The edits Coalton suggests in CONDITION, one for each help note that rewrites
 the text it is on, as plists of :LABEL, :LOCATION, :OLD and :TEXT."
@@ -639,12 +671,19 @@ the text it is on, as plists of :LABEL, :LOCATION, :OLD and :TEXT."
                when offset
                  collect (list :label (call "MESSAGE" note) :location (offset-location offset) :old old :text new)))))))
 
+#+sbcl
 (defun note-with-coalton-fixes (function condition)
   "Swank's compiler note for CONDITION, with the edits Coalton suggests in it."
   (let ((note (funcall function condition))
         (fixes (coalton-fixes (swank/backend::original-condition condition))))
     (if fixes (append note (list :fixes fixes)) note)))
 
+#-sbcl
+(defun compile-with-coalton-errors (text function)
+  (declare (ignore text))
+  (funcall function))
+
+#+sbcl
 (defun compile-with-coalton-errors (text function)
   "Calls FUNCTION, a Swank compile of TEXT. A form that Coalton rejects becomes an
 error note in Coalton's words, placed on the expression Coalton blames, and
@@ -719,8 +758,7 @@ call the function."
 
 (defun erring-function-name ()
   "The name of the function in which the error being signaled happened."
-  (block frame
-    (sb-debug:map-backtrace (lambda (frame) (return-from frame (sb-di:debug-fun-name (sb-di:frame-debug-fun frame)))))))
+  (zparen-lisp:first-frame-name))
 
 (defun coalton-call-hint (string)
   "When STRING is one Lisp call to a Coalton function whose type has a
@@ -812,10 +850,10 @@ expression its first note is on."
                                 (swank:compile-string-for-emacs compile-string-as-coalton)
                                 (swank:compile-file-for-emacs compile-file-as-coalton)
                                 (swank:documentation-symbol document-with-coalton-type)
-                                (swank::make-compiler-note note-with-coalton-fixes)
+                                #+sbcl (swank::make-compiler-note note-with-coalton-fixes)
                                 (swank::briefly-describe-symbol-for-emacs describe-briefly-with-coalton))
-        unless (sb-int:encapsulated-p name 'coalton)
-          do (sb-int:encapsulate name 'coalton (symbol-function wrapper))))
+        unless (zparen-lisp:wrapped-p name 'coalton)
+          do (zparen-lisp:wrap-function name 'coalton (symbol-function wrapper))))
 
 (defvar *checking* nil "True while a check compiles, which is not a compile the user asked for.")
 
@@ -842,9 +880,9 @@ when the error allows that, or stops there.
 TEXT is SOURCE's text, when SOURCE names a file. When the packages TEXT uses
 are not in Lisp yet, the files SOURCE depends on in its ASDF system compile
 first, as a build compiles them, so their packages and functions are known."
-  (sb-thread:with-recursive-lock (*image-lock*)
+  (zparen-lisp:with-recursive-lock (*image-lock*)
     (let* ((dir (uiop:ensure-directory-pathname
-                 (merge-pathnames (format nil "zparen-check-~d/" (sb-posix:getpid)) (uiop:temporary-directory))))
+                 (merge-pathnames (format nil "zparen-check-~d/" (zparen-lisp:current-pid)) (uiop:temporary-directory))))
            ;; A .coal file keeps its type, so it compiles as Coalton's syntax.
            (file (merge-pathnames (if (and source (coal-file-p source)) "buffer.coal" "buffer.lisp") dir))
            (stopped '()))
@@ -879,7 +917,7 @@ first, as a build compiles them, so their packages and functions are known."
                                ;; replaces SOURCE's definitions without a redefinition note.
                                ;; WITH-COMPILATION-UNIT would name it too, but would hold its
                                ;; undefined-function warnings until after Swank stops listening.
-                               (let ((sb-c::*source-namestring* (if source (namestring source) sb-c::*source-namestring*)))
+                               (let (#+sbcl (sb-c::*source-namestring* (if source (namestring source) sb-c::*source-namestring*)))
                                  (swank:compile-file-for-emacs (namestring file) nil)))))
                  (when stopped
                    (setf (swank::compilation-result-notes result)
@@ -936,7 +974,7 @@ error goes on where the compiler allows and otherwise ends that file."
                       (return-from file-component c)))
                    (asdf:parent-component (mapc #'walk (asdf:component-children c))))))
         (dolist (name (asdf:registered-systems))
-          (let ((system (asdf:registered-system name)))
+          (let ((system (asdf::registered-system name)))
             (when system (walk system))))))))
 
 (defun unloaded-dependencies (path)
@@ -946,12 +984,12 @@ not loaded yet, by name."
          (name (and c (asdf:component-name (asdf:component-system c))))
          ;; The .asd is read again when it changed, so a dependency just added counts.
          (system (and name (progn (asd-current (asdf:system-source-file (asdf:component-system c)))
-                                  (asdf:registered-system name)))))
+                                  (asdf::registered-system name)))))
     (when system
       (loop for dep in (asdf:system-depends-on system)
             for dep-name = (if (consp dep) (car (last dep)) dep)
             when (and (typep dep-name '(or string symbol))
-                      (not (let ((s (asdf:registered-system dep-name))) (and s (asdf:component-loaded-p s)))))
+                      (not (let ((s (asdf::registered-system dep-name))) (and s (asdf:component-loaded-p s)))))
               collect (string-downcase (string dep-name))))))
 
 (defun load-prerequisites (path)
@@ -1029,13 +1067,34 @@ meaning, such as a macro or a class, is kept."
                    (push s added)))
                (dolist (s added) (unintern s p)))))
 
+(defun compiling-position ()
+  "Where in the file being compiled its current top-level form starts, or NIL."
+  #+sbcl
+  (let ((info (and (boundp 'sb-c::*source-info*) sb-c::*source-info*
+                   (ignore-errors (sb-c::source-info-file-info sb-c::*source-info*))))
+        (form (and (boundp 'sb-c::*current-path*) (car (last sb-c::*current-path*)))))
+    (and info (integerp form) (ignore-errors (aref (sb-c::file-info-positions info) form))))
+  #+ccl
+  (let ((note (and (boundp 'ccl::*loading-toplevel-location*) ccl::*loading-toplevel-location*)))
+    (and note (ignore-errors (ccl:source-note-start-pos note))))
+  #+ecl
+  (and (boundp 'ext:*source-location*) (integerp (cdr ext:*source-location*)) (cdr ext:*source-location*)))
+
+#-sbcl
+(defun unreadable-form-position (text)
+  "Where the first top-level form of TEXT starts that cannot be read, or NIL."
+  (with-input-from-string (s text)
+    (let ((*read-suppress* t))
+      (loop for from = (file-position s)
+            do (handler-case (when (eq (read s nil s) s) (return nil))
+                 (error () (return from)))))))
+
 (defun check-error-note (condition file text)
   "An error note for CONDITION, signalled while the check compiled the top-level
 form it was at, placed at that form's start in TEXT."
-  (let* ((info (and (boundp 'sb-c::*source-info*) sb-c::*source-info*
-                    (ignore-errors (sb-c::source-info-file-info sb-c::*source-info*))))
-         (form (and (boundp 'sb-c::*current-path*) (car (last sb-c::*current-path*))))
-         (from (or (and info (integerp form) (ignore-errors (aref (sb-c::file-info-positions info) form))) 0))
+  (let* ((from (or #-sbcl (and (typep condition '(or reader-error end-of-file)) (unreadable-form-position text))
+                   (compiling-position)
+                   0))
          (start (or (position-if-not (lambda (ch) (member ch '(#\Space #\Tab #\Newline #\Return))) text :start (min from (length text))) from)))
     (list :message (princ-to-string condition)
           :severity :error
@@ -1044,7 +1103,7 @@ form it was at, placed at that form's start in TEXT."
 
 (defun text-packages (text)
   ;; Its scratch package is made and deleted, so it takes turns with the rest of what changes packages.
-  (sb-thread:with-recursive-lock (*image-lock*) (read-text-packages text)))
+  (zparen-lisp:with-recursive-lock (*image-lock*) (read-text-packages text)))
 
 (defun read-text-packages (text)
   "The packages TEXT's top-level forms name, read without its packages: those

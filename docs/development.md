@@ -2,7 +2,11 @@
 
 ## Build from the source
 
-You need Node.js, Rust and SBCL. ZParen looks for `sbcl` on `PATH`.
+The releases have the native app, `crates/zparen-gpui`. See
+[The native UI](gpui.md) for its parts. The earlier web UI, in `src/` and
+`src-tauri/`, still builds.
+
+You need Rust 1.100.1 or later, Node.js and SBCL. ZParen looks for `sbcl` on `PATH`.
 Release builds carry their own SBCL, so they run on Macs without one. They
 also carry the Common Lisp Community Spec for the Docs panel.
 `scripts/bundle-clcs.sh` downloads a pinned commit of the site, checks its
@@ -14,12 +18,12 @@ site is 224 MB, and what the app carries is 10 MB. Set `ZPAREN_HYPERSPEC` to
 To build and open the app:
 
 ```sh
-npm install
-npx tauri build --bundles app
-open target/release/bundle/macos/ZParen.app
+scripts/bundle-gpui.sh
+open target/gpui/ZParen.app
 ```
 
-For development, run `npx tauri dev`.
+For development, run `cargo run -p zparen-gpui -- path/to/project`. For the web
+UI, run `npm install` and then `npx tauri dev`.
 
 The first start builds an SBCL core with Swank preloaded and caches it in
 `~/Library/Caches/ZParen`. That takes about two seconds. Later starts take
@@ -28,27 +32,34 @@ files change.
 
 ## Checks
 
+`crates/zparen-core/tests/other_lisps.rs` starts Clozure CL and ECL, and is left
+out when they are not installed. `ZPAREN_SBCL`, `ZPAREN_CCL` and `ZPAREN_ECL`
+set the program to test.
+
 `scripts/verify.sh` runs every check: the Rust tests against a real SBCL, the
-parinfer wasm tests, the TypeScript tests, and the WebKit end-to-end tests.
+window tests of the native app, the lessons when ocicl and Chez Scheme are
+installed, the parinfer wasm tests, the TypeScript tests, and the WebKit
+end-to-end tests. With `--native` it leaves out those of the web UI, as the
+release build does. A failed window test leaves a picture in
+`target/tmp/window`, and on a Mac also what each Lisp's threads were doing.
 Add `--network` to include the ocicl test, which downloads from `ghcr.io`.
 
-Releases are for macOS and x86-64 Linux. The app builds on Linux with
-WebKitGTK 4.1 and GTK 3 and their headers installed (`libwebkit2gtk-4.1-dev`
-and `libgtk-3-dev` on Debian and Ubuntu):
+Releases are for macOS and x86-64 Linux. `release.yml` has the list of
+libraries that the build needs on Ubuntu:
 
 ```sh
-npm install
-npx tauri build      # target/release/bundle/deb/*.deb and appimage/*.AppImage
+scripts/package-linux.sh      # a .deb, an .rpm and an AppImage in target/gpui/linux
 ```
 
 The packages carry SBCL's own x86-64 Linux build, which
 `scripts/bundle-sbcl.sh` downloads and checks against the SHA-256 that SBCL
-publishes. It needs glibc 2.38 or later. The AppImage also carries the
-libraries of the system that built it, so it runs only where glibc is at least
-as new as there. Releases build on Ubuntu 24.04 for that reason. On arm64 Linux nothing is bundled,
+publishes. It needs glibc 2.38 or later. The app runs only where glibc is at
+least as new as on the system that built it. Releases build on Ubuntu 24.04 for
+that reason. The `.deb` and `.rpm` ask for the system's Vulkan loader and
+recommend Mesa's drivers. The AppImage uses those that the system has. On arm64 Linux nothing is bundled,
 and the app uses the installed SBCL. `.github/workflows/linux.yml` runs the
-Rust core's and `zparen-dev`'s tests on Linux, and the TypeScript tests, for
-each pull request. The core's tests run on the newest SBCL, on the oldest that
+Rust core's and `zparen-dev`'s tests on Linux, those of the native app with its
+windows on a virtual display, and the TypeScript tests, for each pull request. The core's tests run on the newest SBCL, on the oldest that
 ZParen supports, and on the one the Mac app bundles. A version that breaks ZParen
 goes in `BROKEN_SBCL` in `crates/zparen-core/src/session.rs`. On Linux, ZParen keeps its data in `~/.local/share/zparen`
 and its cache in `~/.cache/zparen`, or under `$XDG_DATA_HOME` and
@@ -66,14 +77,16 @@ Set `ZPAREN_TRACE=1` to log every Swank message.
 ## Release from GitHub
 
 Pushing a tag such as `v0.1.7` starts `.github/workflows/release.yml`. The tag
-must match the version in `src-tauri/tauri.conf.json`. To prepare a release,
-set the same version in `package.json`, `package-lock.json`,
-`src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `Cargo.lock`.
+must match the version in `crates/zparen-gpui/Cargo.toml`. To prepare a release,
+set the version there and in `Cargo.lock`.
+
+Run the workflow by hand to try the builds without a release: it then stops
+before **sign**. GitHub offers that once the workflow is on `main`.
 
 The workflow has three jobs:
 
-1. **build** runs `scripts/verify.sh` and builds `ZParen.app` with no secret
-   in reach.
+1. **build** runs `scripts/verify.sh --native` and builds `ZParen.app` with no
+   secret in reach.
 2. **linux** builds the x86-64 `.deb`, `.rpm` and AppImage on Ubuntu 24.04,
    also with no secret in reach. It checks that the AppImage's SBCL runs and
    that its libraries need no glibc newer than 2.39.
@@ -97,8 +110,8 @@ notarized, and its notes say how to open it the first time.
 
 ## Release from your Mac
 
-`scripts/release.sh` builds `ZParen.app` and its disk image, signs both with
-a Developer ID, and checks the signatures. The app carries a copy of the
+`scripts/release.sh` builds `ZParen.app` and its disk image in `target/gpui`,
+signs both with a Developer ID, and checks the signatures. The app carries a copy of the
 installed SBCL (`scripts/bundle-sbcl.sh`), so it runs on Macs without SBCL. The
 release on GitHub bundles the version that `scripts/build-sbcl.sh` builds. To
 bundle that one here too, run `scripts/build-sbcl.sh PREFIX` and set
@@ -122,7 +135,8 @@ The script submits the disk image, waits for Apple, and staples the ticket to
 the image and the app, so Gatekeeper opens them offline.
 
 To ship updates, make a key pair once with `npx tauri signer generate` and
-keep the private half safe. Builds made with the update variables check for a
+keep the private half safe. Tauri's command line, from `npm install`, still makes
+and uses that key. Builds made with the update variables check for a
 newer release when they start and from ZParen ▸ Check for Updates…, and install only
 archives signed with that key:
 

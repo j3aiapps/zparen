@@ -4,7 +4,7 @@ import { set } from "../store";
 import { commands } from "./Palette";
 
 const open = (language: ProjectLanguage) =>
-  set({ status: { session: { state: "ready", pid: 1, version: "", image: false }, project: { root: "/p", name: "p", language, managers: [] } } });
+  set({ status: { session: { state: "ready", pid: 1, version: "", image: false, runtime: "sbcl" }, project: { root: "/p", name: "p", language, managers: [] } } });
 
 const labels = () => commands(() => {}).map((c) => c.label);
 
