@@ -257,7 +257,10 @@ impl Workspace {
         self.learn.update(cx, |learn, cx| {
             learn.set_project(root.as_deref(), dialect, cx)
         });
-        if !self.teaches(cx) {
+        app_menu::show(cx);
+        if self.learn.read(cx).open.is_some() {
+            self.show_learn(cx);
+        } else if !self.teaches(cx) {
             self.right.forget(Side::Learn);
         }
         let open = self.learn.read(cx).open.as_ref();
@@ -387,9 +390,6 @@ impl Workspace {
                     }
                     if let Some(root) = &this.project {
                         this.open_file(root.join(file), window, cx);
-                    }
-                    if course.is_some() {
-                        this.show_learn(cx);
                     }
                 }
                 Err(message) => dialog.update(cx, |dialog, cx| dialog.failed(message, cx)),

@@ -31,7 +31,12 @@ a ZParen update adds lessons, it offers the course again. To hide it before
 then, turn off **Settings ▸ General ▸ Learn Lisp**. The course stays in
 Help ▸ Learn Lisp and the command palette.
 
-The course uses ocicl to pin FiveAM, the test framework. If ocicl is not set
+There is a course in Scheme too. In the New Project dialog, choose the **Lisp
+course** template and then **Chez Scheme**. It needs Chez Scheme, and no ocicl.
+The **Chez Scheme** language with the **Empty** template makes a project
+without lessons.
+
+The Lisp course uses ocicl to pin FiveAM, the test framework. If ocicl is not set
 up, the dialog says how: run `brew install ocicl`, then `ocicl setup`. The
 first time, ocicl downloads FiveAM, so you need the network once.
 
@@ -46,9 +51,11 @@ The new project holds lesson 1 only:
 
 ## The Learn panel
 
-Help ▸ Learn Lisp, or **Toggle Learn Lisp** in the palette, opens the panel on
-the right. It shows the levels and lessons, with what you have finished.
-Click a lesson to read it. Reading a lesson never changes your files.
+The panel shows on the right when a course project opens. Help ▸ Learn Lisp,
+or **Toggle Learn Lisp** in the palette, also opens it. It shows the levels and
+lessons, with what you have finished. Click a lesson to read it. Reading a
+lesson never changes your files. In a Scheme project, the menu and the palette
+say **Learn Scheme**.
 
 The right panel also holds the assistant, Documentation and the Inspector.
 When one of them replaces Learn, a tab row shows at the top of the panel.

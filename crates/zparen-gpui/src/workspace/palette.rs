@@ -1,10 +1,11 @@
 //! What opens over the window: the palette, and the list of keys.
 
 use super::*;
-use crate::lisp_profiles;
+use crate::course::Course;
 use crate::palette::{Choice, Item, Mode, Palette, PaletteEvent};
 use crate::settings::Appearance;
 use crate::shortcuts::{self, Shortcuts};
+use crate::{learn, lisp_profiles};
 use gpui_kit::component::FocusTrapElement as _;
 
 /// The folders under the project's own that Go to File looks in, and when it has enough files.
@@ -281,10 +282,23 @@ impl Workspace {
             Box::new(CopyDiagnostics),
         ));
         if self.teaches(cx) {
+            // The course opened last, and a new one, can be in either language.
+            let (toggle, go_on, new) = match learn::taught(cx) {
+                Course::Lisp => (
+                    "Toggle Learn Lisp",
+                    "Continue Lisp Course",
+                    "New Lisp Course Project…",
+                ),
+                Course::Scheme => (
+                    "Toggle Learn Scheme",
+                    "Continue Course",
+                    "New Course Project…",
+                ),
+            };
             all.extend([
-                run("Toggle Learn Lisp", Box::new(ToggleLearn)),
-                run("Continue Lisp Course", Box::new(ContinueCourse)),
-                run("New Lisp Course Project…", Box::new(NewCourse)),
+                run(toggle, Box::new(ToggleLearn)),
+                run(go_on, Box::new(ContinueCourse)),
+                run(new, Box::new(NewCourse)),
             ]);
         }
         all.push(run("Toggle AI Assistant", Box::new(ToggleAssistant)));

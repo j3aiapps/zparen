@@ -145,6 +145,14 @@ impl Course {
         }
     }
 
+    /// What the menu and the panel call the course.
+    pub fn learn(self) -> &'static str {
+        match self {
+            Course::Lisp => "Learn Lisp",
+            Course::Scheme => "Learn Scheme",
+        }
+    }
+
     /// The name that a new project of the course gets.
     pub fn folder(self) -> &'static str {
         match self {

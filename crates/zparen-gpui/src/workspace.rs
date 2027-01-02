@@ -433,7 +433,7 @@ pub fn menus(cx: &App) -> Vec<Menu> {
             item("Keyboard Shortcuts", Box::new(ShowShortcuts)),
             item("Lisp Documentation", Box::new(ToggleDocs)),
             item("Getting Started", Box::new(ShowTour)),
-            item("Learn Lisp", Box::new(ToggleLearn)),
+            item(crate::learn::taught(cx).learn(), Box::new(ToggleLearn)),
             MenuItem::separator(),
             item("Copy Diagnostics for a Report", Box::new(CopyDiagnostics)),
         ]),

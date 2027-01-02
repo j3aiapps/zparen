@@ -252,6 +252,8 @@ and matches the current app. Differences are listed at the end.
 - Learn Lisp works with no project open. It opens the course of the recent projects, or New Project on Course.
 - Learn knows the progress before its panel opens.
 - The Welcome button says which course it continues, Lisp or Scheme.
+- Learn shows when a course project opens, also from Open Recent and Open Project. Now only Continue and a new course
+  show it. In a Scheme project, the menu, the palette and the panel say Learn Scheme.
 - In the comments of a lesson's file, names such as `*facts*` keep their asterisks, and code keeps its lines.
 - The README of a new Lisp course links to `j3aiapps/zparen`.
 - Back to Lesson returns to the exercise that the question was about.

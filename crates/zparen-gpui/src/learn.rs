@@ -141,6 +141,16 @@ struct Shown {
 
 impl Global for Shown {}
 
+/// The course for the language of the open project, for the menus.
+struct Taught(Course);
+
+impl Global for Taught {}
+
+pub fn taught(cx: &App) -> Course {
+    cx.try_global()
+        .map_or(Course::Lisp, |Taught(course)| *course)
+}
+
 pub fn init(data_dir: &Path, cx: &mut App) {
     let file = data_dir.join("learn.json");
     let text = std::fs::read(&file).unwrap_or_default();
@@ -300,6 +310,7 @@ impl Learn {
             turn,
             ..Self::new(cx)
         };
+        cx.set_global(Taught(self.course()));
         self.refresh(cx).detach();
         cx.notify();
     }
@@ -457,7 +468,7 @@ impl Learn {
         };
         let title = match self.lesson {
             Some(lesson) => format!("{} · {}", lesson.number, lesson.title),
-            None => "Learn Lisp".into(),
+            None => self.course().learn().into(),
         };
         let back = self.lesson.map(|_| {
             let tip = format!("Back to the course ({})", shortcuts::shown(PREVIOUS));

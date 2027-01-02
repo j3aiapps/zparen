@@ -1,4 +1,4 @@
-use crate::app::{App, installed};
+use crate::app::{App, Start, installed};
 use serde_json::json;
 use std::process::Command;
 
@@ -64,6 +64,30 @@ fn a_lesson_is_started_passed_and_finished() {
         git(&root, &["branch", "--show-current"]).trim() == "main"
             && root.join("src/02-let-lambda.ss").is_file()
     });
+}
+
+#[test]
+fn a_course_opens_with_its_panel() {
+    if !installed("chez") {
+        return;
+    }
+    let files = [
+        (".zparen-course", r#"{"course":"scheme"}"#),
+        ("src/01-expressions.ss", "(define (wrap x) (list x))\n"),
+    ];
+    let mut app = App::start(Start {
+        name: "course-opens",
+        files: &files,
+        env: &[("ZPAREN_MENU_BAR", "1")],
+        ..Start::default()
+    });
+    let close = "label:\"Close the Learn panel\"";
+    app.until("the panel shows", |app| app.shows(close));
+    app.command("Toggle Learn Scheme");
+    app.until("the panel goes", |app| !app.shows(close));
+    app.click("role:button label:Help");
+    app.click("label:\"Learn Scheme\"");
+    app.until("the panel is back", |app| app.shows(close));
 }
 
 /// Scrolls the lesson down until it shows an element.
